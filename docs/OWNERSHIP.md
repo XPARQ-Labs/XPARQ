@@ -8,18 +8,15 @@ in `crypto::ProgramId` and is re-exported by `kernel::program`.
 ## Signature-policy instances
 
 ProgramId is SHA3-256 with the framed domain `XPARQ_HASH_PROGRAM_ACCOUNT`, over:
-`xparq:signature-policy:v2 || scheme_id_u8 || canonical_public_key_bytes || salt_32_bytes`.
-Wallet account IDs use a 16-byte salt, zero-padded to the fixed 32-byte protocol
-salt before hashing. The wallet accepts an unpadded legacy 32-byte salt only
-through its one-off native XPQ transfer option.
+`xparq:signature-policy:v3 || scheme_id_u8 || canonical_public_key_bytes || salt_16_bytes`.
+Account identity derivation and authorization proofs use exactly the same
+16-byte salt. The protocol has no 32-byte salt form.
 Public-key length is validated against the chosen scheme before hashing. Policy,
 scheme, full key and salt are bound to the instance identity. Supported schemes remain
 ML-DSA44/65/87 and Pure SLH-DSA SHAKE128s/192s/256s. Public keys appear in spending proofs, not in UTXO owners.
 
-A witness reveals a fixed 32-byte salt field, public key and signature. Wallet
-account salts occupy the first 16 bytes and are padded with 16 zero bytes. The
-wallet's `--legacy-salt` option is limited to one native XPQ transfer and is not
-stored as an account. The system policy derives its ProgramId, checks it against
+A witness reveals a 16-byte salt, public key and signature. The system policy
+derives its ProgramId, checks it against
 the transaction principal, and verifies the signature against the chain-bound
 call/payment commitment. No account deployment or
 persistent public-key record is needed. Deployed IDs bind the deploying ProgramId,
@@ -58,10 +55,10 @@ Program IDs (optionally prefixed with `program:`); miners use `--miner PROGRAM_I
 ## Compatibility
 
 Owner remains tag 0 plus 32-byte ProgramId. Coin and asset share IDs now use
-full 32-byte SHA3-256 hashes; canonical coin UTXO weight is 73 bytes. Chain-spec 1/database schema 1 separate this protocol from older chains.
+full 32-byte SHA3-256 hashes; canonical coin UTXO weight is 73 bytes. Chain-spec 6/database schema 1 separate this protocol from older chains.
 Wallet files use version 2 and store the active `program_id`, active salt and the
 list of account salts alongside one mnemonic/key. Even the default zero-salt ID
-changes because the signature-policy domain is now v2. Old proofs and old wallet
+changes because the signature-policy domain is now v3. Old proofs and old wallet
 files are not accepted; restore the mnemonic with its original scheme into a new
 wallet file, supplying the account salt when recovering a nondefault account.
 Signing keys are unchanged. No production restart, wallet rewrite or database
@@ -84,10 +81,8 @@ wallet restore --mnemonic "..." --account mldsa44 --salt HEX32 --wallet restored
 ```
 
 `account-add` records and selects its salt; without `--salt` it generates 16 random
-public bytes. `account-use` selects a salt already recorded in the file. `sign-spend`
-also accepts `--legacy-salt HEX64` for one XPQ transfer; it does not add that
-32-byte salt as a wallet account. All balance,
-history, transfer, asset and deploy commands then use the active account. The
+bytes. `account-use` selects a salt already recorded in the file. All balance,
+history, transfer, asset and deploy commands use the active account. The
 interactive menu provides **12. Manage Accounts**: `add` generates and selects
 a new account; `use` selects a recorded salt. Both update the same wallet JSON.
 `account_salts` retains all accounts, while `account_salt` and `program_id` identify

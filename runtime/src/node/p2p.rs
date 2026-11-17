@@ -529,6 +529,9 @@ fn connect_with_policy(
     timeout: Duration,
     public_only: bool,
 ) -> Result<TcpStream, String> {
+    if timeout.is_zero() {
+        return Err("connect peer: dial timeout".into());
+    }
     // Resolve on every attempt so DDNS changes are picked up on reconnect.
     // The system resolver has its own timeout; this budget covers TCP dialing.
     let addresses = peer

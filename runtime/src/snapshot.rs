@@ -608,6 +608,11 @@ mod tests {
                 },
                 state.programs(),
                 state.extensions(),
+                state.shielded(),
+                std::collections::BTreeMap::<
+                    kernel::monetary::asset::AssetContract,
+                    kernel::shielded::ShieldedPoolState,
+                >::new(),
             ))
             .unwrap(),
         )

@@ -80,7 +80,7 @@ fn signed_spend(
         call,
         payment: intent,
         authorization: AccountAuthorization {
-            salt: [0; 32],
+            salt: [0; 16],
             public_key: seed.public_key(),
             signature: seed.sign(commitment.as_bytes()),
         },
@@ -139,7 +139,7 @@ fn commit_program(ledger: &mut Ledger, seed: &SigningSeed, call: AssetCall) -> B
             call: call.clone(),
             payment,
             authorization: AccountAuthorization {
-                salt: [0; 32],
+                salt: [0; 16],
                 public_key: seed.public_key(),
                 signature: seed.sign(commitment.as_bytes()),
             },

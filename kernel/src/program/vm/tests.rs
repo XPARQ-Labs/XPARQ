@@ -71,7 +71,7 @@ fn issuance_code(register: &RegisterAssetRequest, mint: &MintAssetRequest) -> Ve
 fn issuance_is_versioned_bounded_validated_and_metered() {
     let register = RegisterAssetRequest {
         name: "LAUNCH".into(),
-        max_supply: Unit::from_units(u128::MAX),
+        max_supply: Unit::from_units(u64::MAX),
         initial_mint: Unit::from_units(1),
         nonce: 1,
         skip_if_exists: true,
@@ -79,7 +79,7 @@ fn issuance_is_versioned_bounded_validated_and_metered() {
     let mint = MintAssetRequest {
         asset: MintAssetTarget::Registered,
         recipient: Owner::Program(crypto::ProgramId::ZERO),
-        amount: Unit::from_units(u64::MAX as u128 + 1),
+        amount: Unit::from_units(u64::MAX),
     };
     let code = issuance_code(&register, &mint);
     let fuel = ASSET_REGISTER_COST + ASSET_MINT_COST + 2;
@@ -289,6 +289,9 @@ fn program_state_proposal_is_metered_and_rollback_restores_value() {
                 previous,
             }),
             extension: None,
+            shielded: None,
+            shielded_asset: None,
+            shielded_asset_shares: None,
         })
         .unwrap();
     assert_eq!(state.programs.program(&id).unwrap().state_value, 0);

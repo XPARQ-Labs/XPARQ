@@ -1,0 +1,20 @@
+# XPARQ shielded protocol v1 AssetContract field encoding.
+# AssetContract bytes are the canonical 32-byte hash encoding, in byte order.
+# Split bytes [0..16] and [16..32] into two unsigned 128-bit little-endian
+# limbs. Each limb is encoded as a canonical 32-byte little-endian Pallas base
+# field element with zero padding in bytes [16..32].
+# The same two field elements appear as public inputs rows 0 and 1 and in the
+# note commitment preimage after the four recipient coordinates.
+
+asset_id 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1eff
+asset_lo 000102030405060708090a0b0c0d0e0f00000000000000000000000000000000
+asset_hi 101112131415161718191a1b1c1d1eff00000000000000000000000000000000
+
+# Boundary vector: all 256 ID bits are accepted, including a nonzero top byte.
+asset_id_max ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+asset_max_lo ffffffffffffffffffffffffffffffff00000000000000000000000000000000
+asset_max_hi ffffffffffffffffffffffffffffffff00000000000000000000000000000000
+
+# Shielded v1 note commitment Poseidon input order:
+# [g_d.x, g_d.y, pk_d.x, pk_d.y, asset_lo, asset_hi,
+#  value, rho, psi, rcm]

@@ -134,7 +134,7 @@ fn cloned_blocks_share_payload_until_mutation_without_changing_wire_bytes() {
         )
         .unwrap(),
         authorization: AccountAuthorization {
-            salt: [0; 32],
+            salt: [0; 16],
             public_key: seed.public_key(),
             signature: seed.sign(&[0; 32]),
         },

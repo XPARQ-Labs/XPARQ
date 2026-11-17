@@ -24,8 +24,14 @@ invalidates any earlier checkpoint there. Plain test snapshot writes cannot
 preserve an old checkpoint, and retention deletes both records together.
 
 If no checkpoint matches, normal startup falls back to full genesis execution
-and PoW verification. This also migrates older databases: successful replay
-publishes a new snapshot/checkpoint even below the periodic snapshot interval.
+and PoW verification. Within the current chain identity, successful replay
+upgrades older snapshot/checkpoint records even below the periodic snapshot
+interval. Databases from previous chain specifications are rejected; chain-spec 7
+requires a fresh database. Existing databases must retain all three identity
+fields: schema version, genesis hash and chain-spec hash. Missing identity fields
+are rejected without rewriting metadata or stored history, including with
+`check --full`. Only a database with no existing tables can receive a new identity;
+a database with a complete matching identity may still gain additive cache tables.
 Successful tail replay refreshes the checkpoint at the resulting tip. A failed
 checkpoint write leaves the validated ledger usable, but a later restart may
 need to repeat verification. A history digest mismatch rejects that snapshot;
@@ -68,4 +74,15 @@ without partial writes, pinned generations, plain overwrite invalidation,
 recovery publication invalidation, missing checkpoint fallback, equivalent
 full/trusted restored ledgers, zero historical PoW on normal process restart,
 structurally valid body tampering, and explicit full replay despite an existing
-checkpoint. Existing snapshot, rollback, storage and reorg tests remain active.
+checkpoint. Identity regressions cover missing metadata, rejection without partial
+writes, and normal/full-check process startup against a populated database whose
+chain-spec identity is absent. Existing snapshot, rollback, storage and reorg tests
+remain active.
+
+Validation on 17 November 2026: the release-profile `snapshot_storage` integration
+target passed all 19 tests, including normal and full-check rejection of missing
+chain identity. Run it with:
+
+```bash
+cargo test -p node --release --offline --locked --test snapshot_storage
+```

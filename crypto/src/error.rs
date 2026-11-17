@@ -3,6 +3,7 @@ use std::{error::Error, fmt};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CryptoError {
     InvalidProgramIdEncoding,
+    InvalidShieldedAddressEncoding,
     InvalidPublicKey,
     InvalidPublicKeyLength,
     InvalidAccountSaltLength,
@@ -19,11 +20,14 @@ impl fmt::Display for CryptoError {
             Self::InvalidProgramIdEncoding => {
                 f.write_str("program ID must contain 64 hexadecimal characters")
             }
+            Self::InvalidShieldedAddressEncoding => {
+                f.write_str("shielded address has invalid prefix, version, length, or checksum")
+            }
             Self::InvalidPublicKeyLength => {
                 f.write_str("public key length does not match account scheme")
             }
             Self::InvalidAccountSaltLength => {
-                f.write_str("account salt must contain 16 or 32 bytes")
+                f.write_str("account salt must contain exactly 16 bytes")
             }
             Self::InvalidAccountScheme => f.write_str("account scheme identifier is invalid"),
             Self::InvalidPublicKey => f.write_str("public key bytes are invalid"),

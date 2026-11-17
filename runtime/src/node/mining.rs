@@ -22,6 +22,7 @@ pub(super) fn mining_loop(database: PathBuf, miner: ProgramId) {
             Ok(()) => {}
             Err(error) => {
                 log_node(format!("node: mining attempt failed: {error}"));
+                mark_mining_retry();
                 thread::sleep(Duration::from_secs(1));
             }
         }
@@ -96,7 +97,10 @@ fn build_mining_candidate(
     let ledger = load_or_initialize(database)?;
     let mempool = read_pending_operations(database)?;
     let operations = select_block_operations(&ledger, miner, &mempool)?;
-    validate_pending_operations(&ledger, &operations)?;
+    // `candidate_operation_block` previews the complete ledger transition,
+    // including program-call structure, signatures, shielded proofs, and
+    // accounting. Replaying the mempool separately here repeated expensive
+    // shielded proof verification before that authoritative validation.
     let block = candidate_operation_block(&ledger, miner, operations.clone())?;
     block
         .validate_structure()
@@ -296,7 +300,19 @@ pub(super) fn log_node(message: impl AsRef<str>) {
     }
     if !INTERACTIVE_MINING.load(Ordering::Relaxed) {
         eprintln!("{message}");
+    } else {
+        render_mining_dashboard();
     }
+}
+
+fn mark_mining_retry() {
+    if let Ok(mut dashboard) = MINING_DASHBOARD
+        .get_or_init(|| Mutex::new(MiningDashboard::default()))
+        .lock()
+    {
+        dashboard.progress.phase = "MINING RETRY".into();
+    }
+    render_mining_dashboard();
 }
 
 fn update_mining_progress(progress: MiningProgress) {

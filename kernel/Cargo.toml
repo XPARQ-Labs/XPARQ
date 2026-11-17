@@ -10,14 +10,36 @@ repository.workspace = true
 name = "kernel"
 
 [features]
-default = ["mainnet"]
+default = ["mainnet", "shielded"]
 mainnet = ["crypto/mainnet"]
 testnet = ["crypto/testnet"]
 devnet = ["crypto/devnet"]
 sqisign-blockchain-test = ["devnet"]
+shielded = [
+    "dep:halo2_proofs",
+    "dep:halo2_gadgets",
+    "dep:halo2_poseidon",
+    "dep:pasta_curves",
+    "dep:ff",
+    "dep:group",
+    "dep:rand_core_halo2",
+    "dep:thiserror",
+    "dep:chacha20poly1305",
+    "dep:zeroize",
+]
 
 [dependencies]
 borsh.workspace = true
 static_assertions.workspace = true
 crypto.workspace = true
 serde.workspace = true
+halo2_proofs = { workspace = true, optional = true }
+halo2_gadgets = { workspace = true, optional = true }
+halo2_poseidon = { workspace = true, optional = true }
+pasta_curves = { workspace = true, optional = true }
+ff = { workspace = true, optional = true }
+group = { workspace = true, optional = true }
+rand_core_halo2 = { workspace = true, optional = true }
+thiserror = { workspace = true, optional = true }
+chacha20poly1305 = { workspace = true, optional = true }
+zeroize = { workspace = true, optional = true }

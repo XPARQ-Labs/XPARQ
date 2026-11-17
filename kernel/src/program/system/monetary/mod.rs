@@ -16,6 +16,8 @@ pub enum MonetaryOpcode {
     CreateAsset = 2,
     Mint = 3,
     Burn = 4,
+    /// Native shielded-pool transfer verified by the Halo2 circuit.
+    Shielded = 5,
 }
 
 /// Currency selector for the shared transfer and burn operations.
@@ -30,6 +32,8 @@ pub enum Currency {
 pub enum MonetaryCall {
     TransferCoin,
     Asset(AssetCall),
+    /// A shielded transfer for consensus proof verification.
+    Shielded(crate::shielded::ShieldedTransaction),
 }
 
 pub fn decode(opcode: u8, payload: &[u8]) -> Result<MonetaryCall, ProgramError> {
@@ -69,9 +73,72 @@ pub fn decode(opcode: u8, payload: &[u8]) -> Result<MonetaryCall, ProgramError> 
         }
         2 => AssetOpcode::Register,
         3 => AssetOpcode::Mint,
+        5 => {
+            let transaction =
+                borsh::from_slice(payload).map_err(|_| ProgramError::InvalidPayload)?;
+            validate_shielded_shape(&transaction)?;
+            return Ok(MonetaryCall::Shielded(transaction));
+        }
         _ => return Err(ProgramError::UnknownOpcode),
     };
     asset_program::decode(asset_opcode as u8, payload).map(MonetaryCall::Asset)
+}
+
+fn validate_shielded_shape(
+    transaction: &crate::shielded::ShieldedTransaction,
+) -> Result<(), ProgramError> {
+    if transaction.format_version != crate::shielded::SHIELDED_TRANSACTION_VERSION
+        || transaction.nullifiers.is_empty()
+        || transaction.outputs.is_empty()
+        || transaction.outputs.len() != transaction.encrypted_outputs.len()
+        || transaction.nullifiers.len() > crate::program::MAX_PROGRAM_ITEMS
+        || transaction.outputs.len() > crate::program::MAX_PROGRAM_ITEMS
+        || transaction.proof.is_empty()
+        || transaction.proof.len() > crate::program::MAX_PROGRAM_INVOCATION_SIZE
+        || transaction
+            .encrypted_outputs
+            .iter()
+            .any(|note| note.ciphertext.len() != crate::shielded::SHIELDED_NOTE_CIPHERTEXT_SIZE)
+        || transaction.xpq_fee_payment.as_deref().is_some_and(|fee| {
+            fee.format_version != crate::shielded::SHIELDED_TRANSACTION_VERSION
+                || fee.asset != crate::shielded::XPQ_SHIELDED_ASSET
+                || fee.xpq_fee_payment.is_some()
+                || fee.nullifiers.is_empty()
+                || fee.outputs.is_empty()
+                || fee.nullifiers.len() != fee.outputs.len()
+                || fee.outputs.len() != fee.encrypted_outputs.len()
+                || fee.proof.is_empty()
+                || fee.proof.len() > crate::program::MAX_PROGRAM_INVOCATION_SIZE
+        })
+    {
+        return Err(ProgramError::InvalidPayload);
+    }
+    if transaction
+        .nullifiers
+        .iter()
+        .collect::<std::collections::BTreeSet<_>>()
+        .len()
+        != transaction.nullifiers.len()
+    {
+        return Err(ProgramError::InvalidPayload);
+    }
+    if let Some(fee_payment) = transaction.xpq_fee_payment.as_deref() {
+        validate_shielded_shape(fee_payment)?;
+    }
+    Ok(())
+}
+
+/// Encode a shielded-pool operation on the native monetary route.
+pub fn shielded_call(
+    transaction: &crate::shielded::ShieldedTransaction,
+) -> Result<ProgramCall, ProgramError> {
+    let call = ProgramCall {
+        program: SystemProgramId::MONETARY,
+        opcode: MonetaryOpcode::Shielded as u8,
+        payload: borsh::to_vec(transaction).map_err(|_| ProgramError::InvalidPayload)?,
+    };
+    decode(call.opcode, &call.payload)?;
+    Ok(call)
 }
 
 pub fn transfer_coin() -> ProgramCall {

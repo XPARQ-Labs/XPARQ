@@ -1,0 +1,7 @@
+chain_minimums: work=00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000 weight=0
+database: ./data/local-a
+rpc: http://127.0.0.1:26666
+outbound_peers: 0
+mining: enabled on the local canonical tip
+node: RPC stopped: bind RPC: Operation not permitted (os error 1)
+node: bind P2P: Operation not permitted (os error 1)

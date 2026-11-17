@@ -13,10 +13,11 @@ path = "src/main.rs"
 
 [features]
 default = ["mainnet"]
-mainnet = ["kernel/mainnet", "wallet/mainnet"]
-testnet = ["kernel/testnet", "wallet/testnet"]
-devnet = ["kernel/devnet", "wallet/devnet"]
-sqisign-blockchain-test = ["kernel/sqisign-blockchain-test", "kernel/sqisign-blockchain-test"]
+mainnet = ["kernel/mainnet", "wallet/mainnet", "shielded"]
+testnet = ["kernel/testnet", "wallet/testnet", "shielded"]
+devnet = ["kernel/devnet", "wallet/devnet", "shielded"]
+shielded = ["kernel/shielded", "wallet/shielded"]
+sqisign-blockchain-test = ["devnet", "wallet/sqisign-blockchain-test"]
 
 [dependencies]
 extension = { version = "1.0.0", path = "../extension", default-features = false }

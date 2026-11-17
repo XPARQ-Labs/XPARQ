@@ -307,38 +307,6 @@ fn pending_relay_size(operation: &BlockOperation) -> Result<usize, String> {
     }
 }
 
-pub(super) fn validate_pending_operations(
-    ledger: &Ledger,
-    operations: &[BlockOperation],
-) -> Result<(), String> {
-    if operations.len() > MAX_MEMPOOL_TRANSACTIONS {
-        return Err("mempool operation count exceeds limit".into());
-    }
-    let cached = pending_cache()
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .as_ref()
-        .map(|(_, pool)| Arc::clone(pool));
-    let mut pending = PendingPool::default();
-    for (index, operation) in operations.iter().enumerate() {
-        let reusable = cached
-            .as_ref()
-            .and_then(|pool| pool.entries.get(index))
-            .filter(|entry| entry.operation == *operation);
-        let entry = if let Some(entry) = reusable {
-            Arc::clone(entry)
-        } else {
-            Arc::new(PendingEntry::new(operation.clone())?)
-        };
-        pending.push(entry)?;
-    }
-    validate_pending_pool(ledger, &pending)
-}
-
-fn validate_pending_pool(ledger: &Ledger, pending: &PendingPool) -> Result<(), String> {
-    replay_pending_pool(ledger, pending).map(|_| ())
-}
-
 fn validate_relay_entry(entry: &PendingEntry) -> Result<(), String> {
     if entry.bytes.len() > kernel::block::MAX_OPERATION_SIZE {
         return Err("operation cannot fit in a block".into());
@@ -787,7 +755,7 @@ mod serialization_benchmarks {
             )
             .unwrap(),
             authorization: AccountAuthorization {
-                salt: [0; 32],
+                salt: [0; 16],
                 public_key,
                 signature: kernel::crypto::AccountSignature {
                     account: key.scheme(),
@@ -988,7 +956,7 @@ mod serialization_benchmarks {
             )
             .unwrap(),
             authorization: AccountAuthorization {
-                salt: [0; 32],
+                salt: [0; 16],
                 public_key,
                 signature: seed.sign(b"cache-fixture"),
             },
@@ -1152,7 +1120,7 @@ mod serialization_benchmarks {
         let public_key = seed.public_key();
         let owner = program_id_from_public_key(&public_key).unwrap();
         let authorization = AccountAuthorization {
-            salt: [0; 32],
+            salt: [0; 16],
             public_key,
             signature: seed.sign(b"serialization-only-fixture"),
         };

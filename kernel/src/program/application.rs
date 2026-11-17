@@ -35,6 +35,24 @@ pub trait ApplicationExecutor: Send + Sync {
         miner_fee: u64,
     ) -> Result<(), TransferError<StateError>>;
 
+    /// Coin execution with explicit shielded value entering or leaving the
+    /// transparent UTXO set. Existing applications remain fail-closed for
+    /// non-zero deltas until they implement this accounting path.
+    fn execute_coin_with_shielded_delta(
+        &self,
+        host: &mut dyn CoinHost<Error = StateError>,
+        inputs: &[CoinShare],
+        outputs: &[(Owner, u64)],
+        miner: ProgramId,
+        miner_fee: u64,
+        shielded_delta: i64,
+    ) -> Result<(), TransferError<StateError>> {
+        if shielded_delta != 0 {
+            return Err(TransferError::Host(StateError::InvalidTransition));
+        }
+        self.execute_coin(host, inputs, outputs, miner, miner_fee)
+    }
+
     fn execute_asset(&self, call: &AssetCall, host: &mut dyn AssetHost) -> Result<(), AssetError>;
 }
 

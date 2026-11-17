@@ -36,6 +36,7 @@ fn embedded_api_documentation_is_valid_and_references_every_rpc_route() {
         "/program/coins/{program_id}",
         "/coin-origin/{share}",
         "/program/quote",
+        "/program/shielded-quote",
         "/program/state/{program_id}/{key}",
         "/program/deploy",
         "/program/deploy/quote",
@@ -1699,7 +1700,7 @@ fn deploy_operation_is_mined_persisted_and_replayed() {
             deploy: deploy.clone(),
             payment,
             authorization: AccountAuthorization {
-                salt: [0; 32],
+                salt: [0; 16],
                 public_key: seed.public_key(),
                 signature: seed.sign(&[0; kernel::crypto::HASH_SIZE]),
             },
@@ -2652,7 +2653,7 @@ fn program_storage_rpc_bounds_keys_and_reports_missing_entries() {
             deploy: deploy.clone(),
             payment,
             authorization: kernel::program::AccountAuthorization {
-                salt: [0; 32],
+                salt: [0; 16],
                 public_key: seed.public_key(),
                 signature: seed.sign(&[0; 32]),
             },

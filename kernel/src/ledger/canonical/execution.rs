@@ -143,6 +143,9 @@ impl Ledger {
                 coin: Some(coin),
                 program: None,
                 extension: None,
+                shielded: None,
+                shielded_asset: None,
+                shielded_asset_shares: None,
             });
         }
 
@@ -160,7 +163,7 @@ impl Ledger {
 
                     let coin = &prepared.invocation.payment;
 
-                    let burn = expected_coin_burn(&state, coin)?;
+                    let burn = expected_coin_burn(&state, coin, prepared.shielded_delta)?;
 
                     expected_burns = expected_burns
                         .checked_add(burn)
@@ -181,7 +184,7 @@ impl Ledger {
                 crate::operation::BlockOperation::DeployProgram(signed) => {
                     let prepared =
                         validate_deploy((**signed).clone(), chain_context, height, &state)?;
-                    let burn = expected_coin_burn(&state, &prepared.signed.payment)?;
+                    let burn = expected_coin_burn(&state, &prepared.signed.payment, 0)?;
                     expected_burns = expected_burns
                         .checked_add(burn)
                         .ok_or(LedgerError::SupplyOverflow)?;

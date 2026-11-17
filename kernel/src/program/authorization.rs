@@ -81,9 +81,8 @@ const INTENT_KIND_PROGRAM_CALL: u8 = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct AccountAuthorization {
-    /// Fixed 32-byte wire field. Wallet account salts use the first 16 bytes
-    /// and zero-pad the rest; the wallet's legacy full-width input is transfer-only.
-    pub salt: crypto::AuthorizationSalt,
+    /// Account salt; the protocol accepts exactly 16 bytes.
+    pub salt: crypto::AccountSalt,
     pub public_key: PublicKey,
     pub signature: AccountSignature,
 }
@@ -117,8 +116,7 @@ pub struct AuthorizedProgramInvocation {
 
 impl AuthorizedProgramInvocation {
     pub fn validate_structure(&self) -> Result<(), IntentError> {
-        decode_program(&self.call).map_err(|_| IntentError::InvalidAssetCall)?;
-        self.payment.validate()?;
+        validate_program_payment(&self.call, &self.payment)?;
         if self.signer != self.payment.signer {
             return Err(IntentError::InvalidAssetCall);
         }
@@ -151,8 +149,7 @@ pub fn program_invocation_commitment(
     payment: &CoinTransition,
     chain: ChainContext,
 ) -> Result<AuthorizationCommitment, IntentError> {
-    decode_program(call).map_err(|_| IntentError::InvalidAssetCall)?;
-    payment.validate()?;
+    validate_program_payment(call, payment)?;
     if signer != payment.signer {
         return Err(IntentError::InvalidAssetCall);
     }
@@ -168,6 +165,18 @@ pub fn program_invocation_commitment(
     Ok(AuthorizationCommitment::from_bytes(
         domain(HashDomain::AssetIntent, &bytes).into_bytes(),
     ))
+}
+
+fn validate_program_payment(
+    call: &ProgramCall,
+    payment: &CoinTransition,
+) -> Result<(), IntentError> {
+    match decode_program(call).map_err(|_| IntentError::InvalidAssetCall)? {
+        super::system::script::execute::DecodedProgramCall::Shielded(_) => {
+            payment.validate_with_shielded_funding()
+        }
+        _ => payment.validate(),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
@@ -256,7 +265,7 @@ mod program_transaction_tests {
         let sender = program_id_from_public_key(&public_key).unwrap();
         let commitment = AuthorizationCommitment::from_bytes([8; HASH_SIZE]);
         let mut authorization = AccountAuthorization {
-            salt: [0; 32],
+            salt: [0; 16],
             public_key,
             signature: seed.sign(commitment.as_bytes()),
         };
@@ -294,7 +303,7 @@ mod program_transaction_tests {
             call,
             payment,
             authorization: AccountAuthorization {
-                salt: [0; 32],
+                salt: [0; 16],
                 public_key: seed.public_key(),
                 signature: seed.sign(commitment.as_bytes()),
             },

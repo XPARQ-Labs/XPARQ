@@ -72,24 +72,24 @@ Update after address changes and periodically. Use a stable interface address
 within the current prefix where possible, rather than a rotating temporary
 privacy address. Keep the DDNS API token private.
 
-Use your own DDNS hostname for public advertisement. For the operator of
-`xparqnode.duckdns.org`, the command is:
+Use your own DDNS hostname for public advertisement. Replace `node.example.org`
+with a hostname you control:
 
 ```bash
 ./target/release/node run \
   --p2p '[::]:6677' \
   --rpc '[::]:6666' \
-  --public-addr xparqnode.duckdns.org:6677
+  --public-addr node.example.org:6677
 ```
 
 Other operators must use their own hostname. Do not advertise someone else's
 bootstrap hostname as your node's address.
 
 Both `--peer` and `--public-addr` accept IP literals or fully qualified DNS
-hostnames with a port. Peer storage preserves hostnames across restarts, and
-standard TCP discovery shares hostnames. Successful hostname connections are
-stored under the hostname rather than the transient resolved IP. Reconnects
-resolve DNS again.
+hostnames with a port. Peer storage preserves configured hostnames across
+restarts. Successful hostname connections are stored under the hostname rather
+than the transient resolved IP, and reconnects resolve DNS again. TCP discovery
+shares numeric public IP endpoints; it does not distribute hostnames.
 
 The node refreshes its advertised hostname's resolved public IP fallbacks every
 60 seconds and replaces old addresses. DNS failure clears the IP fallbacks while
@@ -98,14 +98,12 @@ the node does not call DuckDNS or hold its API token. With a hostname configured
 you do not need to restart the node when the DDNS IPv6 address changes. An
 explicit IP literal remains fixed until you restart with a new value.
 
-Discovery keeps the existing string-list wire format. Older nodes can read the
-IP entries but ignore hostname entries; they do not gain dynamic DDNS support.
-Within a compatible database schema, existing IP-only peer records remain
-readable. This peer-record compatibility does not bypass the storage schema
-check; older chain database schemas are rejected.
-Automatically discovered endpoints are restricted to public resolved addresses
-on every dial, including after a DNS change. Explicit `--peer` endpoints can
-still connect to private or loopback addresses for local networks.
+Discovery uses a bounded binary endpoint list containing address family, IP and
+port. Within a compatible database schema, existing IP-only peer records remain
+readable. Peer-record compatibility does not bypass chain or storage identity
+checks. Automatically discovered endpoints are restricted to public IP addresses.
+Explicit `--peer` endpoints can still connect to private or loopback addresses
+for local networks.
 
 These features apply to the standard TCP transport.
 

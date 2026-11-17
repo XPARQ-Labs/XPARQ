@@ -95,7 +95,7 @@ fn signed(
             call: call.clone(),
             payment,
             authorization: AccountAuthorization {
-                salt: [0; 32],
+                salt: [0; 16],
                 public_key: seed.public_key(),
                 signature: seed.sign(commitment.as_bytes()),
             },
@@ -286,7 +286,7 @@ fn deployed_contract_receives_sends_both_values_and_rolls_back() {
             .values()
             .filter(|v| v.owner == Owner::Program(receiver) && v.asset == asset)
             .map(|v| v.amount.as_units())
-            .sum::<u128>(),
+            .sum::<u64>(),
         5
     );
     assert_eq!(
@@ -297,7 +297,7 @@ fn deployed_contract_receives_sends_both_values_and_rolls_back() {
             .values()
             .filter(|v| v.owner == Owner::Program(id))
             .map(|v| v.amount.as_units())
-            .sum::<u128>(),
+            .sum::<u64>(),
         10
     );
     assert_eq!(state.programs.program(&id).unwrap().state_value, 1);
@@ -329,7 +329,7 @@ fn direct_signer_cannot_spend_contract_coin_and_failed_asset_settlement_is_atomi
         call,
         payment,
         authorization: AccountAuthorization {
-            salt: [0; 32],
+            salt: [0; 16],
             public_key: seed.public_key(),
             signature: seed.sign(commitment.as_bytes()),
         },
@@ -544,7 +544,7 @@ fn contract_registers_mints_repeatedly_and_rolls_back_all_asset_changes() {
             .values()
             .filter(|v| v.asset == asset && v.owner == owner)
             .map(|v| v.amount.as_units())
-            .sum::<u128>()
+            .sum::<u64>()
     };
     assert_eq!(balance(&state, actor), 1);
     assert_eq!(balance(&state, Owner::Program(receiver)), 5);
@@ -759,17 +759,17 @@ fn mint_existing_asset_requires_program_authority_and_accepts_implicit_recipient
 }
 
 #[test]
-fn program_can_mint_u128_amounts_to_another_deployed_program() {
+fn program_can_mint_u64_max_amounts_to_another_deployed_program() {
     use crate::program::vm::{MintAssetRequest, RegisterAssetRequest};
     let (mut state, seed, chain, recipient, _, miner) = fixture();
     let signer = program_id_from_public_key(&seed.public_key()).unwrap();
-    let amount = Unit::from_units(u64::MAX as u128 + 1);
+    let amount = Unit::from_units(u64::MAX - 1);
     let id = issuance_program(
         &mut state,
         signer,
         Some(RegisterAssetRequest {
             name: "BIG".into(),
-            max_supply: Unit::from_units(u128::MAX),
+            max_supply: Unit::from_units(u64::MAX),
             initial_mint: Unit::from_units(1),
             nonce: 1,
             skip_if_exists: true,
@@ -785,7 +785,7 @@ fn program_can_mint_u128_amounts_to_another_deployed_program() {
     let journal = state.apply_program_call(tx, miner, chain, 5).unwrap();
     let actor = Owner::Program(id);
     let asset = AssetContract::derive(
-        &Metadata::new("BIG".into(), Unit::from_units(u128::MAX), actor, actor).unwrap(),
+        &Metadata::new("BIG".into(), Unit::from_units(u64::MAX), actor, actor).unwrap(),
         1,
     )
     .unwrap();
@@ -799,7 +799,7 @@ fn program_can_mint_u128_amounts_to_another_deployed_program() {
             .values()
             .filter(|v| v.asset == asset && v.owner == Owner::Program(recipient))
             .map(|v| v.amount.as_units())
-            .sum::<u128>(),
+            .sum::<u64>(),
         amount.as_units()
     );
     state.validate_supply_invariants().unwrap();
@@ -817,8 +817,8 @@ fn failed_first_mint_discards_registration_and_payment() {
         signer,
         Some(RegisterAssetRequest {
             name: "FULL".into(),
-            max_supply: Unit::from_units(u128::MAX),
-            initial_mint: Unit::from_units(u128::MAX),
+            max_supply: Unit::from_units(u64::MAX),
+            initial_mint: Unit::from_units(u64::MAX),
             nonce: 1,
             skip_if_exists: true,
         }),

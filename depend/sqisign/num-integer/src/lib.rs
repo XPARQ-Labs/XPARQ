@@ -507,7 +507,7 @@ macro_rules! impl_integer_for_isize {
                 // Assuming two's complement, the number created by the shift
                 // is positive for all numbers except gcd = abs(min value)
                 // The call to .abs() causes a panic in debug mode
-                if m == Self::min_value() || n == Self::min_value() {
+                if m == Self::MIN || n == Self::MIN {
                     return (1 << shift).abs();
                 }
 

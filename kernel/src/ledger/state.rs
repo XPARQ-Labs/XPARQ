@@ -35,6 +35,13 @@ pub struct LedgerState {
     pub(crate) coin: CoinRecord,
     pub(crate) programs: ProgramRegistry,
     pub(crate) extensions: crate::program::system::script::state::ExtensionState,
+    /// Native shielded pool state committed by consensus.
+    pub(crate) shielded: crate::shielded::ShieldedPoolState,
+    /// Per-contract shielded note trees and balances.
+    pub(crate) shielded_assets: std::collections::BTreeMap<
+        crate::monetary::asset::AssetContract,
+        crate::shielded::ShieldedPoolState,
+    >,
     /// Derived memoization only; excluded from canonical bytes and equality.
     #[borsh(skip)]
     #[doc(hidden)]
@@ -50,6 +57,11 @@ struct CachedStateRoot {
     coin: CoinRecord,
     extensions: crate::program::system::script::state::ExtensionState,
     programs: ProgramRegistry,
+    shielded: crate::shielded::ShieldedPoolState,
+    shielded_assets: std::collections::BTreeMap<
+        crate::monetary::asset::AssetContract,
+        crate::shielded::ShieldedPoolState,
+    >,
     root: StateRoot,
 }
 impl PartialEq for StateRootCache {
@@ -77,6 +89,8 @@ impl LedgerState {
             coin,
             programs,
             extensions,
+            shielded,
+            shielded_assets,
             root_cache,
         } = self;
         let cache = root_cache
@@ -87,8 +101,10 @@ impl LedgerState {
         (cached.utxos.same_canonical_view(utxos)
             && cached.coin == *coin
             && cached.extensions.same_canonical_view(extensions)
-            && cached.programs.same_canonical_view(programs))
-        .then_some(cached.root)
+            && cached.programs.same_canonical_view(programs)
+            && cached.shielded == *shielded
+            && cached.shielded_assets == *shielded_assets)
+            .then_some(cached.root)
     }
 
     pub(crate) fn cache_state_root(&self, root: StateRoot) {
@@ -97,6 +113,8 @@ impl LedgerState {
             coin: self.coin,
             extensions: self.extensions.clone(),
             programs: self.programs.clone(),
+            shielded: self.shielded.clone(),
+            shielded_assets: self.shielded_assets.clone(),
             root,
         };
         *self
@@ -113,6 +131,18 @@ impl LedgerState {
     }
     pub const fn extensions(&self) -> &crate::program::system::script::state::ExtensionState {
         &self.extensions
+    }
+
+    /// Read-only view of the native shielded pool state.
+    pub const fn shielded(&self) -> &crate::shielded::ShieldedPoolState {
+        &self.shielded
+    }
+
+    pub fn shielded_asset(
+        &self,
+        asset: crate::monetary::asset::AssetContract,
+    ) -> Option<&crate::shielded::ShieldedPoolState> {
+        self.shielded_assets.get(&asset)
     }
 
     pub const fn utxos(&self) -> &utxo::UtxoSet {
@@ -145,6 +175,12 @@ pub struct StateRollbackJournal {
     pub(crate) coin: Option<CoinRollbackJournal>,
     pub program: Option<ProgramJournal>,
     pub extension: Option<crate::ledger::utxo::AssetJournal>,
+    pub(crate) shielded: Option<crate::shielded::ShieldedRollbackJournal>,
+    pub(crate) shielded_asset: Option<(
+        crate::monetary::asset::AssetContract,
+        crate::shielded::ShieldedRollbackJournal,
+    )>,
+    pub(crate) shielded_asset_shares: Option<crate::ledger::utxo::AssetJournal>,
 }
 
 impl StateRollbackJournal {
@@ -224,34 +260,42 @@ mod root_cache_tests {
     };
     use crypto::{HashDomain, ProgramId, canonical_bytes, domain};
 
+    fn root_bytes(state: &LedgerState) -> Vec<u8> {
+        // An unused shielded subsystem preserves the transparent-state root
+        // encoding. Snapshot serialization always includes both pool fields.
+        if state.shielded == crate::shielded::ShieldedPoolState::default()
+            && state.shielded_assets.is_empty()
+        {
+            canonical_bytes(&(
+                &state.utxos,
+                &state.coin,
+                &state.programs,
+                &state.extensions,
+            ))
+            .unwrap()
+        } else {
+            canonical_bytes(state).unwrap()
+        }
+    }
+
     fn reference(state: &LedgerState) -> StateRoot {
         if state.extensions == Default::default()
             && state.utxos.is_empty()
             && state.programs.is_empty()
             && state.coin.total_mined.is_zero()
             && state.coin.total_burned.is_zero()
+            && state.shielded == crate::shielded::ShieldedPoolState::default()
+            && state.shielded_assets.is_empty()
         {
             return StateRoot::ZERO;
         }
-        StateRoot(
-            domain(
-                HashDomain::ProtocolState,
-                &canonical_bytes(&(
-                    &state.utxos,
-                    &state.coin,
-                    &state.programs,
-                    &state.extensions,
-                ))
-                .unwrap(),
-            )
-            .into_bytes(),
-        )
+        StateRoot(domain(HashDomain::ProtocolState, &root_bytes(state)).into_bytes())
     }
     fn assert_root(state: &LedgerState) -> StateRoot {
         let expected = reference(state);
         assert_eq!(
             state.canonical_encoded_len().unwrap(),
-            canonical_bytes(state).unwrap().len() as u64
+            root_bytes(state).len() as u64
         );
         assert_eq!(state.application_state_root().unwrap(), expected);
         assert_eq!(state.application_state_root().unwrap(), expected);
@@ -266,6 +310,8 @@ mod root_cache_tests {
                 &state.coin,
                 &state.programs,
                 &state.extensions,
+                &state.shielded,
+                &state.shielded_assets,
             ))
             .unwrap()
         );

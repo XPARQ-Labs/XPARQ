@@ -46,16 +46,17 @@ impl Error for AssetError {}
     BorshSerialize,
     BorshDeserialize,
 )]
-pub struct Unit(u128);
+/// Unsigned asset base units, capped at `u64::MAX`.
+pub struct Unit(u64);
 
 impl Unit {
     pub const ZERO: Self = Self(0);
 
-    pub const fn from_units(units: u128) -> Self {
+    pub const fn from_units(units: u64) -> Self {
         Self(units)
     }
 
-    pub const fn as_units(self) -> u128 {
+    pub const fn as_units(self) -> u64 {
         self.0
     }
 

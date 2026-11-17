@@ -9,6 +9,7 @@ use super::{
 pub enum DecodedProgramCall {
     XpqTransfer,
     Asset(AssetCall),
+    Shielded(crate::shielded::ShieldedTransaction),
     Vm([u8; 32]),
 }
 
@@ -22,6 +23,9 @@ pub fn decode_program(call: &ProgramCall) -> Result<DecodedProgramCall, ProgramE
                 }
                 super::super::monetary::MonetaryCall::Asset(call) => {
                     Ok(DecodedProgramCall::Asset(call))
+                }
+                super::super::monetary::MonetaryCall::Shielded(transaction) => {
+                    Ok(DecodedProgramCall::Shielded(transaction))
                 }
             }
         }

@@ -146,7 +146,7 @@ mod tests {
             )
             .unwrap(),
             authorization: AccountAuthorization {
-                salt: [0; 32],
+                salt: [0; 16],
                 public_key,
                 signature: seed.sign(b"xparq-operation-test"),
             },

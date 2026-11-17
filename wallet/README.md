@@ -24,10 +24,10 @@ block exploration, mempool inspection, bytecode deployment, and salted account
 management. **7. Transfer** sends XPQ to one recipient. **8. Batch Transfer**
 lets you send XPQ coin, a Program asset, or both in one transaction, with
 multiple recipients for each.
-Choose **15. Mempool** to list pending operations, **16. Fee Policy** to inspect
-relay and burn rules, **17. Program State** to read public XPVM storage,
-**18. Coin Origin** to look up a CoinShare's creation record, or **19. Program
-Account by ID** to inspect an account through RPC. **20. Exit** closes the
+Choose **14. Mempool** to list pending operations, **15. Fee Policy** to inspect
+relay and burn rules, **16. Program State** to read public XPVM storage,
+**17. Coin Origin** to look up a CoinShare's creation record, or **18. Program
+Account by ID** to inspect an account through RPC. **19. Exit** closes the
 wallet. Program storage keys are entered as hex bytes.
 
 ## Security
@@ -46,7 +46,7 @@ RPC is still needed when selecting inputs or calculating fees from node state.
 
 ```bash
 ./target/release/wallet sign-spend --to PROGRAM_ID --amount 1 --rpc 127.0.0.1:6666
-./target/release/wallet consolidate --wallet wallet.json --rpc 127.0.0.1:6666
+./target/release/wallet consolidate --wallet wallet.dat --rpc 127.0.0.1:6666
 ```
 
 Without explicit inputs, a send checks available UTXOs for every account recorded
@@ -68,6 +68,44 @@ The current burn tariff is 1 zeno per byte; the wallet's automatic miner fee is
 adds 73 bytes of state burn. An empty block with emission has 165 archival bytes,
 including three 32-byte header hashes, and one new 73-byte emission UTXO.
 
+## Shielded wallet library
+
+With the default `shielded` feature, `AccountWallet` derives a separate
+shielded account from its signature seed and can create `s...` receiver
+addresses (version 1). `ShieldedNoteStore` scans confirmed `ShieldedTransaction` values,
+decrypts notes, tracks spends, and provides unspent notes to
+the shielded builders. `ShieldedAccount::build_payment` selects notes, creates
+shielded change, derives Merkle witnesses from the current pool state, encrypts
+outputs and memos, and creates the Halo2 proof. The caller supplies current pool
+snapshots and proving keys for the transferred
+asset and native XPQ. For a non-XPQ shielded transfer, the call carries a second
+shielded XPQ proof; its public pool delta must equal miner fee plus protocol
+burn. `consensus::quote_shielded_xpq_funding` returns that required amount from
+a signed placeholder invocation, after which the wallet rebuilds the XPQ proof
+with the quoted delta and signs the final invocation with no transparent XPQ
+inputs or outputs. `ShieldedNoteStore` scans both the transfer and fee proof.
+The wallet scans confirmed canonical blocks through node RPC and keeps an
+owner-only, resumable checkpoint beside the wallet file. The checkpoint stores
+public encrypted transaction data and a chain-tip hash; note openings and
+spending keys remain in memory. Checkpoints are authenticated with a wallet-derived
+key, and the scanner verifies the node network and canonical block chain before
+resuming. Use `--rescan` to rebuild a checkpoint from genesis.
+
+The interactive menu and `shielded-address`, `shielded-balance`,
+`shielded-shield`, `shielded-unshield`, and `shielded-transfer` commands expose
+the XPQ and program-asset workflows. Program-asset calls use `--asset`; they
+fund miner fees and protocol burn with an independent shielded XPQ proof.
+
+Shielded transaction format v1 proves the output-encryption relation in the
+Halo2 circuit. For each output the circuit constrains the ephemeral key and DH
+shared point, seven Poseidon-masked fields (recipient point coordinates, value,
+and note randomness), the authentication tag, and a public digest that binds
+those values to the serialized ciphertext. The memo is separately encrypted
+with ChaCha20-Poly1305 under the same DH secret and authenticated against the
+note commitment. This is a new experimental XPARQ encryption construction and
+has not had an independent cryptographic review. The wallet accepts only the
+current shielded address format and transaction version 1.
+
 ## Extension asset program
 
 For integration details, see [ProgramCall documentation](../docs/PROGRAM_CALL.md).
@@ -82,7 +120,7 @@ The examples below assume the `wallet` executable is on PATH; otherwise use
 `./target/release/wallet`. Set `--wallet` and `--rpc` as needed on every command.
 
 ```sh
-wallet program-register --name Gold --max-supply 100 --initial-mint 40 --wallet wallet.json --rpc 127.0.0.1:6666
+wallet program-register --name Gold --max-supply 100 --initial-mint 40 --wallet wallet.dat --rpc 127.0.0.1:6666
 wallet program-mint --asset CONTRACT --to PROGRAM_ID --amount 20
 wallet program-transfer --asset CONTRACT --to PROGRAM_ID --amount 15
 wallet program-transfer --asset CONTRACT \
@@ -141,7 +179,7 @@ state and can reject a stale quote.
 bytecode. Choose an unused nonce for the deploying owner.
 
 ```sh
-./target/release/wallet program-deploy --code program.xpvm --nonce 1 --wallet wallet.json --rpc 127.0.0.1:6666
+./target/release/wallet program-deploy --code program.xpvm --nonce 1 --wallet wallet.dat --rpc 127.0.0.1:6666
 ```
 
 The wallet obtains a deploy quote, selects XPQ funding, signs and submits to
@@ -150,7 +188,7 @@ still required for funding and the quote. See [XPVM](../docs/XPVM.md) for the
 bytecode format. To execute a deployed program after deployment is confirmed:
 
 ```sh
-./target/release/wallet program-call --program-id PROGRAM_ID --wallet wallet.json --rpc 127.0.0.1:6666
+./target/release/wallet program-call --program-id PROGRAM_ID --wallet wallet.dat --rpc 127.0.0.1:6666
 ```
 
 The ID must contain exactly 64 hexadecimal characters. The command signs a VM
@@ -218,15 +256,12 @@ exist; Program IDs do not accept the old Base56 encoding.
 
 Wallet files use version 2 and store the active `program_id`, `account_salt`,
 `account_salts`, signature scheme, public key and recovery material. Database
-schema 1 can migrate metadata from the immediately preceding chain-spec version
-2 without deleting blocks or state; the node replays block history once to
-replace old snapshots. Coin and asset share IDs are 32 bytes, displayed as 64
-hexadecimal characters. Old wallet files require explicit mnemonic restoration
-using the original signature scheme and, for a nondefault account, its salt.
+schema 1 requires a fresh database for chain-spec 7; earlier chain identities
+are rejected without migration.
 
 ## Multiple accounts in one wallet
 
-`wallet balance --wallet wallet.json --rpc 127.0.0.1:6666` displays balances
+`wallet balance --wallet wallet.dat --rpc 127.0.0.1:6666` displays balances
 for every account recorded in `account_salts`, including zero balances, reserved
 coins, UTXO counts and asset holdings. It labels the active account and shows
 network totals once. A failed account query is reported without skipping later
@@ -240,25 +275,23 @@ XPQ sends search all recorded accounts, while other operations that require one
 signer use the active ProgramId.
 
 ```sh
-wallet accounts --wallet wallet.json
-wallet account-add --wallet wallet.json
-wallet account-use --salt HEX32 --wallet wallet.json
+wallet accounts --wallet wallet.dat
+wallet account-add --wallet wallet.dat
+wallet account-use --salt HEX32 --wallet wallet.dat
 ```
 
-Wallet account salts are 16 bytes (32 hexadecimal characters). A legacy
-32-byte salt can be passed as `--legacy-salt HEX64` to `wallet sign-spend` for
-one XPQ transfer; it is not saved or added as a wallet account.
-The interactive **13. Migrate Legacy 32-byte Account** option sends all
-currently available XPQ from that legacy account to a destination Program ID.
-See [legacy wallet salt migration](../wallet_migration.md) for requirements and
-the confirmation flow.
+Wallet account salts and authorization proofs use exactly 16 bytes (32
+hexadecimal characters). `wallet sign-spend` searches the recorded wallet
+accounts and chooses one with sufficient available XPQ. See
+[wallet account migration](../wallet_migration.md) for moving XPQ between
+accounts that use 16-byte salts.
 
 In interactive mode, **12. Manage Accounts** lists the recorded accounts. Choose
 `add` to generate a random salt, append it to `account_salts`, and update
 `account_salt` and `program_id` to make the new account active. Choose `use` and
 enter a recorded salt to select an existing account. **3. Show Program ID** prints
 the active ID. All accounts share the same key; adding or selecting an account
-updates the same wallet JSON atomically, without creating another wallet file.
+updates the same wallet.dat file atomically, without creating another wallet file.
 
 Back up the updated wallet after each addition. The mnemonic recovers the key,
 but cannot reconstruct random salts. Only the active ProgramId is stored in the

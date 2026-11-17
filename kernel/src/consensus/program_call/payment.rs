@@ -45,6 +45,17 @@ pub(crate) fn validate_coin_inputs(
     signer: ProgramId,
     state: &impl ProgramStateView,
 ) -> Result<Zeno, ProgramConsensusError> {
+    validate_coin_inputs_with_shielded_delta(inputs, outputs, miner_fee, signer, state, 0)
+}
+
+pub(crate) fn validate_coin_inputs_with_shielded_delta(
+    inputs: &[CoinShare],
+    outputs: &[CoinOutput],
+    miner_fee: Zeno,
+    signer: ProgramId,
+    state: &impl ProgramStateView,
+    shielded_delta: i64,
+) -> Result<Zeno, ProgramConsensusError> {
     ensure_unique_coin_ids(inputs.iter().copied())?;
     // A registered contract must execute its own policy; a matching key proof
     // must never turn it into an implicit signature-policy account.
@@ -70,9 +81,21 @@ pub(crate) fn validate_coin_inputs(
             .ok_or(ProgramConsensusError::ZenoOverflow)
     })?;
 
+    let (unshielded, shielded) = if shielded_delta < 0 {
+        (Zeno::from_zeno(shielded_delta.unsigned_abs()), Zeno::ZERO)
+    } else {
+        (
+            Zeno::ZERO,
+            Zeno::from_zeno(
+                u64::try_from(shielded_delta).map_err(|_| ProgramConsensusError::ZenoOverflow)?,
+            ),
+        )
+    };
     input_total
-        .checked_sub(output_total)
+        .checked_add(unshielded)
+        .and_then(|value| value.checked_sub(output_total))
         .and_then(|value| value.checked_sub(miner_fee))
+        .and_then(|value| value.checked_sub(shielded))
         .ok_or(ProgramConsensusError::ValueMismatch)
 }
 

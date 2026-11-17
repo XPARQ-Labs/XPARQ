@@ -51,7 +51,7 @@ fn authorize_transfer(
         call,
         payment: intent,
         authorization: AccountAuthorization {
-            salt: [0; 32],
+            salt: [0; 16],
             public_key: signer_seed.public_key(),
             signature: signer_seed.sign(commitment.as_bytes()),
         },
@@ -131,7 +131,7 @@ fn deployed_vm_call_requires_registry_and_exact_fuel_burn() {
             call: call.clone(),
             payment,
             authorization: AccountAuthorization {
-                salt: [0; 32],
+                salt: [0; 16],
                 public_key: owner.public_key(),
                 signature: owner.sign(commitment.as_bytes()),
             },

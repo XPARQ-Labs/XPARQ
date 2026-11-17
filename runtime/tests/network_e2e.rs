@@ -527,7 +527,7 @@ fn program_call_is_accepted_mined_and_replayed_after_redb_restart() {
             call: call.clone(),
             payment,
             authorization: AccountAuthorization {
-                salt: [0; 32],
+                salt: [0; 16],
                 public_key: keys.public_key(),
                 signature: keys.sign(commitment.as_bytes()),
             },
@@ -584,7 +584,7 @@ fn program_call_is_accepted_mined_and_replayed_after_redb_restart() {
 }
 
 #[test]
-fn advertised_dns_is_discovered_and_persisted_across_restart() {
+fn unresolved_advertised_dns_is_not_shared_by_binary_discovery() {
     use redb::{ReadableDatabase, TableDefinition};
     let root = temp_root("ddns-discovery");
     let a = root.join("a");
@@ -627,7 +627,7 @@ fn advertised_dns_is_discovered_and_persisted_across_restart() {
         let bytes = table.get("peers").unwrap().unwrap();
         let peers: Value = serde_json::from_slice(bytes.value()).unwrap();
         assert!(
-            peers["peers"]
+            !peers["peers"]
                 .as_array()
                 .unwrap()
                 .iter()

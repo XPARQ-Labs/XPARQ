@@ -21,7 +21,7 @@ pub use coin_transition::{CoinCharges, CoinTransition, CoinTransitionCommitment}
 pub use deploy::*;
 pub use preparation::{
     PreparedProgramInvocation, program_created_state_weight,
-    program_created_state_weight_with_applications,
+    program_created_state_weight_with_applications, program_created_state_weight_with_ledger,
 };
 pub use registry::*;
 

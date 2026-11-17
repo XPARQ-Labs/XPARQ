@@ -67,7 +67,7 @@ pub const EXPECTED_GENESIS_HASH: BlockHash = BlockHash([
 
 /// Incremented whenever a consensus-critical field in [`ChainSpecIdentity`]
 /// changes.
-pub const CHAIN_SPEC_VERSION: u32 = 3;
+pub const CHAIN_SPEC_VERSION: u32 = 7;
 
 #[derive(BorshSerialize)]
 struct ChainSpecIdentity<'a, const VM_LIMITS: usize> {
@@ -116,6 +116,10 @@ struct ChainSpecIdentity<'a, const VM_LIMITS: usize> {
     hash_size: u32,
 
     // Native protocol identity
+    shielded_enabled: bool,
+    shielded_protocol_version: u8,
+    shielded_circuit: [u8; HASH_SIZE],
+    shielded_parameters: &'a str,
     native_coin_contract: [u8; HASH_SIZE],
     extension_asset_program: &'a str,
     transaction_format: &'a str,
@@ -163,32 +167,6 @@ pub fn chain_spec_hash() -> Result<Hash, GenesisError> {
             crate::program::vm_app::MAX_CODE_BYTES as u64,
             crate::program::vm_app::MAX_INSTRUCTIONS as u64,
             crate::program::vm_app::MAX_ASSET_TRANSFER_OUTPUTS as u64,
-        ],
-    );
-
-    let bytes = crypto::canonical_bytes(&identity).map_err(GenesisError::Encoding)?;
-
-    Ok(domain(HashDomain::ChainSpec, &bytes))
-}
-
-/// Identity used immediately before asset multioutput support was introduced.
-/// Storage uses this to recognize and migrate an otherwise compatible local database.
-pub fn pre_asset_multioutput_chain_spec_hash() -> Result<Hash, GenesisError> {
-    let identity = chain_spec_identity(
-        2,
-        "xpvm-v1-v2-v3-v4-typed-applications-metered-calls-v1",
-        [
-            crate::program::vm_app::MAX_DATA_BYTES as u64,
-            crate::program::vm_app::MAX_KEY_BYTES as u64,
-            crate::program::vm_app::MAX_STORAGE_ENTRIES as u64,
-            crate::program::vm_app::MAX_STORAGE_BYTES as u64,
-            crate::program::vm_app::MAX_CALL_DEPTH as u64,
-            crate::program::vm_app::MAX_CALLS as u64,
-            crate::program::vm_app::MAX_ACTIONS as u64,
-            crate::program::vm_app::CALL_COST,
-            crate::program::vm::APPLICATION_VERSION as u64,
-            crate::program::vm_app::MAX_CODE_BYTES as u64,
-            crate::program::vm_app::MAX_INSTRUCTIONS as u64,
         ],
     );
 
@@ -247,15 +225,19 @@ fn chain_spec_identity<const VM_LIMITS: usize>(
         program_id_encoding: "program-id-32-byte-hex-64",
         hash_size: HASH_SIZE as u32,
 
-        // Native protocol identity
+        // Builds that cannot verify shielded proofs have a different network identity.
+        shielded_enabled: cfg!(feature = "shielded"),
+        shielded_protocol_version: crate::shielded::SHIELDED_TRANSACTION_VERSION,
+        shielded_circuit: crate::shielded::SHIELDED_CIRCUIT_FINGERPRINT,
+        shielded_parameters: "halo2-ipa-vesta-k15-pallas-poseidon-p128pow5t3-depth48-asset-limbs128-note-encryption-v1",
         native_coin_contract: CoinContract::derive().into_bytes(),
         extension_asset_program: "xparq-unified-monetary-program-v1",
-        transaction_format: "program-id-salted-signature-proof-payment-and-monetary-v3",
+        transaction_format: "program-id-salt16-monetary-shielded-v1-nested-xpq-fee",
         account_signature_schemes: crypto::AccountSignatureScheme::ALL.map(|s| s.id()),
         slh_signature_profile: "fips205-pure-shake-s-empty-context-deterministic-wallet-seed32-shake256-XPARQ_SLH_DSA_KEYGEN_V1-scheme-seed",
-        ownership_model: "program-only-tag0-signature-policy-v2-scheme-key-salt32-v3",
-        monetary_call_format: "route0-transfer1-create2-mint3-burn4-currency0coin1asset-denycoinburn-legacyassetroute1",
-        application_state_format: "program-owned-coin-asset-share32-and-versioned-program-kv-state-v5",
+        ownership_model: "program-only-tag0-signature-policy-v3-scheme-key-salt16",
+        monetary_call_format: "route0-transfer1-create2-mint3-burn4-shielded5-currency0coin1asset-denycoinburn-legacyassetroute1",
+        application_state_format: "program-owned-coin-asset-share32-kv-shielded-per-asset-pools-v1",
         vm_bytecode_format,
         max_vm_code_size: crate::program::MAX_PROGRAM_CODE_SIZE as u64,
         max_vm_stack_items: crate::program::vm::MAX_STACK_ITEMS,
@@ -277,16 +259,16 @@ fn chain_spec_identity<const VM_LIMITS: usize>(
     }
 }
 
-#[cfg(all(test, feature = "mainnet"))]
+#[cfg(all(test, feature = "mainnet", feature = "shielded"))]
 mod phase3_chain_spec_tests {
     #[test]
     fn bounded_work_rules_have_frozen_mainnet_chain_spec_identity() {
-        assert_eq!(super::CHAIN_SPEC_VERSION, 3);
+        assert_eq!(super::CHAIN_SPEC_VERSION, 7);
         assert_eq!(
             super::chain_spec_hash().unwrap().into_bytes(),
             [
-                203, 193, 228, 144, 2, 158, 228, 24, 200, 226, 179, 215, 223, 115, 34, 235, 116,
-                132, 111, 70, 46, 84, 192, 97, 45, 71, 99, 127, 35, 249, 239, 134
+                248, 215, 30, 126, 68, 72, 254, 153, 182, 33, 17, 24, 93, 103, 40, 192, 190, 231,
+                25, 143, 53, 243, 81, 32, 199, 26, 27, 33, 102, 191, 56, 177
             ]
         );
     }

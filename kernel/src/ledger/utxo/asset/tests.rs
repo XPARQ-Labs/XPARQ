@@ -76,8 +76,8 @@ fn incremental_supply_tracks_pending_multi_asset_operations_failure_and_reverse_
             .apply(
                 &AssetCall::Register(Register {
                     name: "SecondAsset".into(),
-                    max_supply: Unit::from_units(u128::MAX),
-                    initial_mint: Unit::from_units(u128::MAX),
+                    max_supply: Unit::from_units(u64::MAX),
+                    initial_mint: Unit::from_units(u64::MAX),
                     mint_authority: owner,
                     nonce: 2,
                 }),
@@ -103,7 +103,7 @@ fn incremental_supply_tracks_pending_multi_asset_operations_failure_and_reverse_
                     asset: second,
                     inputs: vec![input],
                     outputs: vec![
-                        AssetOutput::new(owner, Unit::from_units(u128::MAX - 1)),
+                        AssetOutput::new(owner, Unit::from_units(u64::MAX - 1)),
                         AssetOutput::new(owner, Unit::from_units(1)),
                     ],
                 }),
@@ -335,7 +335,7 @@ fn successful_supply_cache_rejects_changed_invalid_records_and_shares() {
             }
             6 => assets.put_share(
                 Share::from_bytes([99; 32]),
-                AssetShare::new(asset, Unit::from_units(u128::MAX), share.owner),
+                AssetShare::new(asset, Unit::from_units(u64::MAX), share.owner),
             ),
             _ => assets.records.get_mut(&asset).unwrap().supply = Unit::from_units(9),
         }
@@ -585,8 +585,8 @@ fn benchmark_unchanged_asset_supply_cache() {
         .apply(
             &AssetCall::Register(Register {
                 name: "SupplyBench".into(),
-                max_supply: Unit::from_units(u128::from(entries)),
-                initial_mint: Unit::from_units(u128::from(entries)),
+                max_supply: Unit::from_units(entries),
+                initial_mint: Unit::from_units(entries),
                 mint_authority: owner,
                 nonce: 1,
             }),
@@ -1207,9 +1207,9 @@ fn mint_amount_and_nonce_overflow_fail_without_mutation() {
             &AssetCall::Register(Register {
                 name: "OVERFLOW".into(),
 
-                max_supply: Unit::from_units(u128::MAX),
+                max_supply: Unit::from_units(u64::MAX),
 
-                initial_mint: Unit::from_units(u128::MAX),
+                initial_mint: Unit::from_units(u64::MAX),
 
                 mint_authority: Owner::Program(owner),
 
@@ -1437,30 +1437,21 @@ fn generated_asset_lifecycles_preserve_balances_supply_and_exact_rollback() {
                 .unwrap();
 
             for (index, owner) in owners.iter().enumerate() {
-                let actual: u128 = state
+                let actual: u64 = state
                     .shares
                     .values()
                     .filter(|share| share.owner == Owner::Program(*owner))
                     .map(|share| share.amount.as_units())
                     .sum();
 
-                assert_eq!(actual, u128::from(balances[index]));
+                assert_eq!(actual, balances[index]);
             }
 
-            assert_eq!(
-                state.records[&asset].supply.as_units(),
-                u128::from(minted - burned)
-            );
+            assert_eq!(state.records[&asset].supply.as_units(), minted - burned);
 
-            assert_eq!(
-                state.records[&asset].total_minted.as_units(),
-                u128::from(minted)
-            );
+            assert_eq!(state.records[&asset].total_minted.as_units(), minted);
 
-            assert_eq!(
-                state.records[&asset].total_burned.as_units(),
-                u128::from(burned)
-            );
+            assert_eq!(state.records[&asset].total_burned.as_units(), burned);
             assert_owner_index(&state);
 
             let mut ledger = crate::ledger::LedgerState::default();

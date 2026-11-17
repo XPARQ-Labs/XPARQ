@@ -138,7 +138,7 @@ fn signed(
             call: call.clone(),
             payment,
             authorization: AccountAuthorization {
-                salt: [0; 32],
+                salt: [0; 16],
                 public_key: seed.public_key(),
                 signature: seed.sign(commitment.as_bytes()),
             },
@@ -229,7 +229,7 @@ fn dummy(
         call,
         payment,
         authorization: AccountAuthorization {
-            salt: [0; 32],
+            salt: [0; 16],
             public_key: seed.public_key(),
             signature: seed.sign(commitment.as_bytes()),
         },
@@ -482,14 +482,14 @@ fn malformed_bytecode_storage_and_call_data_are_rejected() {
 }
 
 #[test]
-fn dynamic_asset_registration_mint_and_u128_transfer_obey_kernel_authority() {
+fn dynamic_asset_registration_mint_and_u64_transfer_obey_kernel_authority() {
     let (mut state, seed, chain) = fixture();
     let mut receiver = vec![0x15];
     int(&mut receiver, 1);
     receiver.push(0x4b);
     end(&mut receiver, 0);
     let receiver = deploy(&mut state, &seed, receiver, 1);
-    let big = u128::from(u64::MAX) + 7;
+    let big = u64::MAX - 1;
     let request = vm::RegisterAssetRequest {
         name: "DYNAMIC".into(),
         max_supply: Unit::from_units(big + 1),
@@ -498,10 +498,10 @@ fn dynamic_asset_registration_mint_and_u128_transfer_obey_kernel_authority() {
         skip_if_exists: true,
     };
     let mut body = vec![0x15, 0x45, 0x16, 0x13];
-    int(&mut body, big);
+    int(&mut body, u128::from(big));
     body.extend([0x42, 0x16]);
     owner(&mut body, Owner::Program(receiver));
-    int(&mut body, big);
+    int(&mut body, u128::from(big));
     body.extend([0x41, 0x17]);
     end(&mut body, 0);
     let issuer = deploy(&mut state, &seed, body, 2);
@@ -530,7 +530,7 @@ fn dynamic_asset_registration_mint_and_u128_transfer_obey_kernel_authority() {
             .values()
             .filter(|v| v.owner == Owner::Program(receiver))
             .map(|v| v.amount.as_units())
-            .sum::<u128>(),
+            .sum::<u64>(),
         big
     );
     assert_eq!(
@@ -541,7 +541,7 @@ fn dynamic_asset_registration_mint_and_u128_transfer_obey_kernel_authority() {
             .values()
             .filter(|v| v.owner == actor)
             .map(|v| v.amount.as_units())
-            .sum::<u128>(),
+            .sum::<u64>(),
         1
     );
     state.validate_supply_invariants().unwrap();
@@ -785,7 +785,7 @@ fn application_state_survives_block_replay_snapshot_and_reorg() {
         )
         .unwrap(),
         authorization: AccountAuthorization {
-            salt: [0; 32],
+            salt: [0; 16],
             public_key: seed.public_key(),
             signature: seed.sign(b"draft"),
         },

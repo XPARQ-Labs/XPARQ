@@ -165,7 +165,7 @@ mod tests {
                 )
                 .unwrap(),
                 authorization: AccountAuthorization {
-                    salt: [0; 32],
+                    salt: [0; 16],
                     public_key: public_key.clone(),
                     signature: seed.sign(b"quote-fixture"),
                 },

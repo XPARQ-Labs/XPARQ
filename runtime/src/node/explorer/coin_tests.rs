@@ -62,6 +62,8 @@ fn coin_pages_are_independent_of_large_asset_inventories() {
                 },
                 ProgramRegistry::default(),
                 (records, shares),
+                kernel::shielded::ShieldedPoolState::default(),
+                BTreeMap::<AssetContract, kernel::shielded::ShieldedPoolState>::new(),
             ))
             .unwrap(),
         )
@@ -148,6 +150,14 @@ fn coin_rpc_routes_preserve_legacy_account_fields_and_validate_queries() {
             .remove("program_assets")
             .unwrap()
             .is_array()
+    );
+    assert!(
+        legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("next_asset_cursor")
+            .unwrap()
+            .is_null()
     );
     assert_eq!(coin, legacy);
     for query in [

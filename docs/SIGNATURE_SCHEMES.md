@@ -1,6 +1,6 @@
 # Account signature schemes
 
-The root signature authorization policy accepts these schemes in chain-spec 9:
+The root signature authorization policy accepts these schemes in chain-spec 7:
 
 | Protocol ID | Wallet name | Public key bytes | Signature bytes |
 | --- | --- | ---: | ---: |
@@ -22,11 +22,10 @@ explicitly committed to the chain-spec, separate from candidate upgrade plans.
 The default remains ML-DSA44. Custom VM program IDs use the existing derivation.
 
 Program identity is
-`H(policy || scheme || canonical_public_key || salt)`, using the existing
-SHA3-256 domain and length framing. Wallet account IDs use a 16-byte salt, while
-the fixed 32-byte authorization field carries that salt followed by 16 zero
-bytes. The wallet accepts a full-width legacy salt only for a single native XPQ
-transfer. An SLH proof must match its scheme, exact lengths, public key, salt, signer ProgramId
+`H(policy || scheme || canonical_public_key || salt_16)`, using the signature
+policy v3 SHA3-256 domain and length framing. Authorization proofs carry exactly
+the same 16-byte salt. An SLH proof must match its scheme, exact lengths, public
+key, salt, signer ProgramId
 and transaction commitment. Changing the owner or scheme cannot give access to
 another program's UTXO. Signing still uses the normal root policy;
 this does not add a VM opcode to verify arbitrary signature algorithms.

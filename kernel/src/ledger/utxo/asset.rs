@@ -75,5 +75,81 @@ pub struct AssetJournal {
     shares: Vec<(Share, Option<AssetShare>)>,
 }
 
+impl AssetState {
+    /// Shield shares into the pool or create transparent shares by unshielding.
+    /// The surrounding ledger staging makes this atomic.
+    #[cfg(feature = "shielded")]
+    pub(crate) fn settle_shielded(
+        &mut self,
+        asset: AssetContract,
+        inputs: &[Share],
+        output: Option<(Unit, crate::common::Owner)>,
+        actor: crate::common::Owner,
+        commitment: [u8; HASH_SIZE],
+    ) -> Result<AssetJournal, crate::monetary::asset::AssetError> {
+        use crate::monetary::asset::AssetError;
+        let mut touched: std::collections::BTreeSet<Share> = inputs.iter().copied().collect();
+        if output.is_some() {
+            touched.insert(Share::derive(asset, commitment, 0));
+        }
+        let journal = AssetJournal {
+            records: Vec::new(),
+            shares: touched
+                .iter()
+                .map(|id| (*id, self.shares.get(id).copied()))
+                .collect(),
+        };
+        if !self.records.contains_key(&asset) {
+            return Err(AssetError::UnknownAsset);
+        }
+        if inputs.is_empty() && output.is_none() {
+            return Ok(journal);
+        }
+        if inputs
+            .iter()
+            .copied()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+            != inputs.len()
+        {
+            return Err(AssetError::InvalidProgram);
+        }
+        let mut total = Unit::ZERO;
+        for id in inputs {
+            let share = self.shares.get(id).ok_or(AssetError::UnknownObject)?;
+            if share.asset != asset {
+                return Err(AssetError::AssetMismatch);
+            }
+            if share.owner != actor {
+                return Err(AssetError::Unauthorized);
+            }
+            total = total
+                .checked_add(share.amount)
+                .ok_or(AssetError::BalanceOverflow)?;
+        }
+        if let Some((amount, _)) = output {
+            if !inputs.is_empty() || total != Unit::ZERO || amount.is_zero() {
+                return Err(AssetError::InvalidAmount);
+            }
+            let id = Share::derive(asset, commitment, 0);
+            if self.shares.contains_key(&id) {
+                return Err(AssetError::ShareAlreadyExists);
+            }
+        } else if inputs.is_empty() || total.is_zero() {
+            return Err(AssetError::InvalidAmount);
+        }
+        for id in inputs {
+            self.remove_share(id);
+        }
+        if let Some((amount, owner)) = output {
+            self.put_share(
+                Share::derive(asset, commitment, 0),
+                AssetShare::new(asset, amount, owner),
+            );
+        }
+        Ok(journal)
+    }
+}
+
 #[cfg(test)]
 mod tests;

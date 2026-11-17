@@ -46,7 +46,7 @@ fn read_json_response<T: for<'de> Deserialize<'de>>(stream: &mut TcpStream) -> R
         match stream.read(&mut buffer) {
             Ok(0) => break,
             Ok(length) => {
-                if response.len().saturating_add(length) > 1024 * 1024 {
+                if response.len().saturating_add(length) > 16 * 1024 * 1024 {
                     return Err("RPC response exceeds maximum size".into());
                 }
                 response.extend_from_slice(&buffer[..length]);

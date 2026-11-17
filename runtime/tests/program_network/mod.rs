@@ -182,7 +182,7 @@ fn program_lifecycle_gossips_across_three_nodes_and_rolls_back_on_reorg() {
                         shares[0]["amount"]
                             .as_str()
                             .unwrap()
-                            .parse::<u128>()
+                            .parse::<u64>()
                             .unwrap()
                             - 5,
                     ),
@@ -320,13 +320,19 @@ fn program_lifecycle_gossips_across_three_nodes_and_rolls_back_on_reorg() {
             "confirmed"
         );
         for hash in &hashes[1..] {
-            assert!(
-                http_get(rpc, &format!("/explorer/transaction/{hash}"))
-                    .unwrap()
-                    .get("error")
-                    .is_some(),
-                "orphan Program transaction remains indexed"
-            );
+            let response = http_get(rpc, &format!("/explorer/transaction/{hash}")).unwrap();
+            // Recovery can return still-valid orphan calls to the mempool.
+            // They must lose their canonical location and confirmations.
+            if response["status"] == "pending" {
+                assert!(response["height"].is_null());
+                assert!(response["block_hash"].is_null());
+                assert_eq!(response["confirmations"], 0);
+            } else {
+                assert!(
+                    response.get("error").is_some(),
+                    "orphan call remains confirmed: {response}"
+                );
+            }
         }
     }
     let rolled_back: Vec<_> = routes

@@ -108,7 +108,7 @@ fn shares(
         let value = share["amount"]
             .as_str()
             .ok_or("invalid program share amount")?
-            .parse::<u128>()
+            .parse::<u64>()
             .map_err(|_| "invalid program share amount")?;
         total = total
             .checked_add(Unit::from_units(value))
@@ -517,7 +517,7 @@ pub(super) fn normalize_asset_name(name: &str) -> Result<String, String> {
     Ok(normalized)
 }
 
-pub(super) fn parse_asset_display_amount(value: &str, decimals: u8) -> Result<u128, String> {
+pub(super) fn parse_asset_display_amount(value: &str, decimals: u8) -> Result<u64, String> {
     if value.is_empty() || value.starts_with('+') || value.starts_with('-') {
         return Err("use a non-negative decimal amount".into());
     }
@@ -550,8 +550,9 @@ pub(super) fn parse_asset_display_amount(value: &str, decimals: u8) -> Result<u1
             .checked_mul(10_u128.pow(decimals as u32 - fraction.len() as u32))
             .ok_or_else(|| "amount exceeds the u128 range".to_string())?
     };
-    whole
+    let units = whole
         .checked_mul(scale)
         .and_then(|units| units.checked_add(fractional_units))
-        .ok_or_else(|| "amount exceeds the u128 range".to_string())
+        .ok_or_else(|| "amount exceeds the u128 range".to_string())?;
+    u64::try_from(units).map_err(|_| "asset amount exceeds the u64 range".into())
 }

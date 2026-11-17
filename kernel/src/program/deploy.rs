@@ -243,6 +243,9 @@ mod tests {
                 coin: None,
                 program: Some(journal),
                 extension: None,
+                shielded: None,
+                shielded_asset: None,
+                shielded_asset_shares: None,
             })
             .unwrap();
 

@@ -432,3 +432,6 @@ fn run_automatic(args: &[String]) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test, feature = "shielded"))]
+mod shielded_tests;

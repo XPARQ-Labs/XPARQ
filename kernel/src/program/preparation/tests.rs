@@ -4,6 +4,210 @@ use super::*;
 use crate::program::{AccountAuthorization, system::script::call::ProgramCall};
 use crypto::ProgramId;
 
+#[cfg(feature = "shielded")]
+mod shielded_quotes {
+    use crate::{
+        common::Owner,
+        ledger::{LedgerState, utxo::ExecutionContext},
+        monetary::asset::{AssetContract, Unit},
+        program::{
+            AccountAuthorization, AuthorizedProgramInvocation, CoinCharges, CoinTransition,
+            application::Applications,
+            program_created_state_weight_with_ledger, program_invocation_commitment,
+            system::{
+                asset_program::type_::{AssetCall, Register},
+                monetary::shielded_call,
+            },
+        },
+        shielded::{
+            SHIELDED_NOTE_CIPHERTEXT_SIZE, SHIELDED_TRANSACTION_VERSION, ShieldedActionCommitments,
+            ShieldedEncryptedNote, ShieldedPoolState, ShieldedTransaction, XPQ_SHIELDED_ASSET,
+        },
+    };
+    use crypto::{
+        AccountSignatureScheme, ChainContext, ProgramId, SigningSeed, program_id_from_public_key,
+    };
+    use ff::{Field, PrimeField};
+    use group::{Group, GroupEncoding};
+    use pasta_curves::pallas;
+
+    fn public_transaction(
+        asset: AssetContract,
+        anchor: pallas::Base,
+        marker: u8,
+        transparent_delta: i128,
+    ) -> ShieldedTransaction {
+        let mut ciphertext = vec![0; SHIELDED_NOTE_CIPHERTEXT_SIZE];
+        ciphertext[..32].copy_from_slice(&pallas::Base::ZERO.to_repr());
+        let point = pallas::Point::generator();
+        let identity = pallas::Point::identity().to_bytes();
+        ShieldedTransaction {
+            format_version: SHIELDED_TRANSACTION_VERSION,
+            asset,
+            transparent_inputs: Vec::new(),
+            transparent_output: None,
+            actor: ProgramId([marker; 32]),
+            anchor: crypto::Hash(anchor.to_repr()),
+            nullifiers: vec![crate::shielded::Nullifier::from_hash(crypto::Hash([
+                marker, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 0, 0, 0,
+            ]))],
+            outputs: vec![crate::shielded::NoteCommitment::from_hash(crypto::Hash([
+                marker.wrapping_add(16),
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+            ]))],
+            encrypted_outputs: vec![ShieldedEncryptedNote {
+                ephemeral_key: point.to_bytes(),
+                ciphertext,
+            }],
+            action_commitments: vec![ShieldedActionCommitments {
+                rk: identity,
+                cv_net: identity,
+            }],
+            cv_net_total: identity,
+            transparent_delta,
+            xpq_fee_payment: None,
+            proof: vec![1],
+        }
+    }
+
+    fn register_asset(state: &mut LedgerState, signer: ProgramId) -> AssetContract {
+        let call = AssetCall::Register(Register {
+            name: "SHIELDED QUOTE".into(),
+            max_supply: Unit::from_units(100),
+            initial_mint: Unit::from_units(10),
+            mint_authority: Owner::Program(signer),
+            nonce: 1,
+        });
+        let AssetCall::Register(register) = &call else {
+            unreachable!()
+        };
+        let metadata = crate::monetary::asset::Metadata::new(
+            register.name.clone(),
+            register.max_supply,
+            Owner::Program(signer),
+            register.mint_authority,
+        )
+        .unwrap();
+        let asset = AssetContract::derive(&metadata, register.nonce).unwrap();
+        state
+            .extensions
+            .assets
+            .apply(
+                &call,
+                ExecutionContext {
+                    actor: Owner::Program(signer),
+                    commitment: [4; 32],
+                },
+            )
+            .unwrap();
+        asset
+    }
+
+    #[test]
+    fn asset_quote_counts_pool_creation_and_nested_native_fee_proof() {
+        let seed = SigningSeed::new(AccountSignatureScheme::MlDsa44, Box::new([81; 32]));
+        let signer = program_id_from_public_key(&seed.public_key()).unwrap();
+        let chain = ChainContext::new([9; 32]);
+        let mut state = LedgerState::default();
+        let fee_seed =
+            public_transaction(XPQ_SHIELDED_ASSET, state.shielded.anchor().unwrap(), 2, 10);
+        state.shielded.apply_verified(&fee_seed).unwrap();
+        let asset = register_asset(&mut state, signer);
+        let asset_anchor = ShieldedPoolState::default().anchor().unwrap();
+        let mut transaction = public_transaction(asset, asset_anchor, 3, 0);
+        let mut fee =
+            public_transaction(XPQ_SHIELDED_ASSET, state.shielded.anchor().unwrap(), 4, -1);
+        fee.actor = signer;
+        transaction.xpq_fee_payment = Some(Box::new(fee));
+        transaction.actor = signer;
+        let call = shielded_call(&transaction).unwrap();
+        let payment = CoinTransition::shielded_payment(
+            signer,
+            Vec::new(),
+            CoinCharges::new(crate::monetary::coin::Zeno::ONE),
+        )
+        .unwrap();
+        let commitment = program_invocation_commitment(signer, &call, &payment, chain).unwrap();
+        let invocation = AuthorizedProgramInvocation {
+            signer,
+            call,
+            payment,
+            authorization: AccountAuthorization {
+                salt: [0; 16],
+                public_key: seed.public_key(),
+                signature: seed.sign(commitment.as_bytes()),
+            },
+        };
+
+        let quoted = program_created_state_weight_with_ledger(
+            &invocation,
+            chain,
+            &state,
+            Applications::default().executor(),
+        )
+        .unwrap();
+        let mut preview = state.clone();
+        let call_commitment =
+            program_invocation_commitment(signer, &invocation.call, &invocation.payment, chain)
+                .unwrap();
+        preview
+            .shielded_assets
+            .entry(asset)
+            .or_default()
+            .apply_verified(&transaction)
+            .unwrap();
+        preview
+            .extensions
+            .assets
+            .settle_shielded(
+                asset,
+                &transaction.transparent_inputs,
+                transaction.transparent_output,
+                Owner::Program(signer),
+                call_commitment.into_bytes(),
+            )
+            .unwrap();
+        preview
+            .shielded
+            .apply_verified(transaction.xpq_fee_payment.as_deref().unwrap())
+            .unwrap();
+        let before_len = state.canonical_encoded_len().unwrap();
+        let after_len = preview.canonical_encoded_len().unwrap();
+        assert_eq!(quoted, after_len - before_len);
+    }
+}
+
 mod payment_tests {
     use super::*;
     use crate::program::system::{
@@ -63,7 +267,7 @@ mod payment_tests {
                 call: call.clone(),
                 payment,
                 authorization: AccountAuthorization {
-                    salt: [0; 32],
+                    salt: [0; 16],
                     public_key: seed.public_key(),
                     signature: seed.sign(commitment.as_bytes()),
                 },
@@ -233,7 +437,7 @@ mod xpq_transfer_tests {
                 call: call.clone(),
                 payment,
                 authorization: AccountAuthorization {
-                    salt: [0; 32],
+                    salt: [0; 16],
                     public_key: public_key.clone(),
                     signature: crypto::AccountSignature {
                         account: scheme,
@@ -369,7 +573,7 @@ mod xpq_transfer_tests {
                 )
                 .unwrap();
                 forged.authorization = AccountAuthorization {
-                    salt: [0; 32],
+                    salt: [0; 16],
                     public_key: keys.public_key(),
                     signature: keys.sign(commitment.as_bytes()),
                 };
@@ -407,7 +611,7 @@ mod xpq_transfer_tests {
                 )
                 .unwrap();
                 rewritten.authorization = AccountAuthorization {
-                    salt: [0; 32],
+                    salt: [0; 16],
                     public_key: keys.public_key(),
                     signature: keys.sign(commitment.as_bytes()),
                 };
@@ -453,14 +657,14 @@ mod xpq_transfer_tests {
         let commitment =
             crate::program::AuthorizationCommitment::from_bytes([98; crypto::HASH_SIZE]);
         let authorization = AccountAuthorization {
-            salt: [0; 32],
+            salt: [0; 16],
             public_key: recipient_keys.public_key(),
             signature: recipient_keys.sign(commitment.as_bytes()),
         };
         assert!(authorization.verify_commitment(recipient, &commitment, 1));
         let old_keys = SigningSeed::new(Signature::MlDsa44, Box::new([91; 32]));
         let old_authorization = AccountAuthorization {
-            salt: [0; 32],
+            salt: [0; 16],
             public_key: old_keys.public_key(),
             signature: old_keys.sign(commitment.as_bytes()),
         };

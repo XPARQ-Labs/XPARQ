@@ -1006,21 +1006,23 @@ mod discovery_tests {
     use super::*;
 
     #[test]
-    fn discovery_accepts_dns_strings_without_resolving_and_filters_private_ips() {
+    fn discovery_accepts_binary_public_ipv4_ipv6_and_filters_private_ips() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let server = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            assert_eq!(read_frame(&mut stream, 1).unwrap(), [GET_PEERS_MESSAGE]);
-            let endpoints = vec![
-                "node.example.invalid:6677",
-                "[2606:4700::1111]:6677",
-                "127.0.0.1:6677",
-                "node.local:6677",
-                "bad host:6677",
+            assert_eq!(
+                read_frame(&mut stream, 1).unwrap().as_ref(),
+                &[GET_PEERS_MESSAGE]
+            );
+            let endpoints = [
+                "8.8.8.8:6677".parse().unwrap(),
+                "[2606:4700::1111]:6677".parse().unwrap(),
+                "127.0.0.1:6677".parse().unwrap(),
+                "[::1]:6677".parse().unwrap(),
             ];
             let mut response = vec![PEERS_MESSAGE];
-            response.extend(canonical_bytes(&endpoints).unwrap());
+            response.extend(encode_peer_endpoints(&endpoints, MAX_DISCOVERED_PEERS));
             write_frame(&mut stream, &response).unwrap();
         });
         let mut stream = TcpStream::connect(address).unwrap();
@@ -1030,7 +1032,7 @@ mod discovery_tests {
         let peers = request_discovered_peers(&mut stream).unwrap();
         assert_eq!(
             peers.iter().map(ToString::to_string).collect::<Vec<_>>(),
-            ["node.example.invalid:6677", "[2606:4700::1111]:6677"]
+            ["8.8.8.8:6677", "[2606:4700::1111]:6677"]
         );
         server.join().unwrap();
     }

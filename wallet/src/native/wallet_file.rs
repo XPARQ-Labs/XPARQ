@@ -6,25 +6,30 @@ pub(super) fn load_wallet(path: &str) -> Result<LoadedWallet, String> {
     account_wallet_from_file_bytes(&bytes).map(LoadedWallet)
 }
 
-pub(super) fn load_wallet_for_legacy_transfer(
-    path: &str,
-    salt: &kernel::crypto::AuthorizationSalt,
-) -> Result<LoadedWallet, String> {
-    let bytes =
-        Zeroizing::new(fs::read(path).map_err(|error| format!("failed to read {path}: {error}"))?);
-    match account_wallet_from_file_bytes(&bytes) {
-        Ok(wallet) => Ok(LoadedWallet(wallet)),
-        Err(current_error) => account_wallet_for_legacy_transfer_from_file_bytes(&bytes, salt)
-            .map(LoadedWallet)
-            .map_err(|legacy_error| {
-                format!("{current_error}; legacy transfer wallet load failed: {legacy_error}")
-            }),
-    }
-}
-
 pub(super) fn write_account_wallet(path: &str, wallet: &AccountWallet) -> Result<(), String> {
     let bytes = account_wallet_file_bytes(wallet)?;
     write_private_file_atomically(Path::new(path), &bytes)
+}
+
+/// Install a resumable scanner cache with owner-only permissions. Cache contents
+/// contain public encrypted notes, never private note openings or wallet keys.
+#[cfg(feature = "shielded")]
+pub(super) fn replace_private_cache(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .ok_or("shielded cache has no parent directory")?;
+    let mut random = [0; 16];
+    getrandom::fill(&mut random).map_err(|error| format!("temporary cache name: {error}"))?;
+    let temporary = parent.join(format!(".shielded-{}.tmp", hex::encode(random)));
+    if let Err(error) = write_new_file(&temporary, bytes) {
+        let _ = fs::remove_file(&temporary);
+        return Err(error);
+    }
+    if let Err(error) = fs::rename(&temporary, path) {
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("install shielded cache: {error}"));
+    }
+    sync_directory(parent)
 }
 
 /// Update an existing wallet only if it still matches the bytes that were loaded.

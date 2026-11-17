@@ -93,16 +93,41 @@ impl CoinTransition {
         Ok(self)
     }
 
+    /// Transparent outputs and miner fee funded by a verified shielded proof.
+    /// This payment is valid only inside a shielded monetary invocation.
+    pub fn shielded_payment(
+        signer: ProgramId,
+        outputs: Vec<CoinOutput>,
+        charges: CoinCharges,
+    ) -> Result<Self, IntentError> {
+        let payment = Self {
+            signer,
+            inputs: Vec::new(),
+            outputs,
+            charges,
+        };
+        payment.validate_with_shielded_funding()?;
+        Ok(payment)
+    }
+
     pub fn validate(&self) -> Result<(), IntentError> {
+        self.validate_payment(false)
+    }
+
+    pub(crate) fn validate_with_shielded_funding(&self) -> Result<(), IntentError> {
+        self.validate_payment(true)
+    }
+
+    fn validate_payment(&self, shielded_funding: bool) -> Result<(), IntentError> {
         let inputs = &self.inputs;
         let outputs = &self.outputs;
         if inputs.len() > MAX_PROGRAM_ITEMS || outputs.len() > MAX_PROGRAM_ITEMS {
             return Err(IntentError::TooManyItems);
         }
-        if inputs.is_empty() {
+        if inputs.is_empty() && !shielded_funding {
             return Err(IntentError::EmptyInputs);
         }
-        if outputs.is_empty() && self.charges.miner_fee.is_zero() {
+        if outputs.is_empty() && self.charges.miner_fee.is_zero() && !shielded_funding {
             return Err(IntentError::EmptyOutputs);
         }
         let mut unique = BTreeSet::new();
@@ -174,5 +199,18 @@ mod conservation_tests {
         );
 
         assert!(matches!(result, Err(IntentError::ZeroAmount)));
+    }
+
+    #[test]
+    fn shielded_payment_allows_empty_transparent_inputs_but_regular_payment_does_not() {
+        let payment = CoinTransition::shielded_payment(
+            program_id(1),
+            Vec::new(),
+            CoinCharges::new(Zeno::ONE),
+        )
+        .unwrap();
+        assert!(payment.inputs.is_empty());
+        assert!(payment.validate().is_err());
+        assert!(payment.validate_with_shielded_funding().is_ok());
     }
 }

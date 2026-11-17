@@ -78,7 +78,7 @@ fn vm_state_call_updates_root_and_rolls_back_with_coin_payment() {
             call: call.clone(),
             payment,
             authorization: AccountAuthorization {
-                salt: [0; 32],
+                salt: [0; 16],
                 public_key: seed.public_key(),
                 signature: seed.sign(commitment.as_bytes()),
             },

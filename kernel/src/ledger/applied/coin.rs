@@ -46,10 +46,28 @@ impl LedgerState {
         block_miner: ProgramId,
         applications: &dyn crate::program::application::ApplicationExecutor,
     ) -> Result<CoinRollbackJournal, StateError> {
+        self.execute_coin_program_with_shielded_delta(
+            intent,
+            commitment,
+            block_miner,
+            0,
+            applications,
+        )
+    }
+
+    pub(super) fn execute_coin_program_with_shielded_delta(
+        &mut self,
+        intent: &CoinTransition,
+        commitment: AuthorizationCommitment,
+        block_miner: ProgramId,
+        shielded_delta: i64,
+        applications: &dyn crate::program::application::ApplicationExecutor,
+    ) -> Result<CoinRollbackJournal, StateError> {
         self.execute_coin_program_with_checkpoint_and_applications(
             intent,
             commitment,
             block_miner,
+            shielded_delta,
             |_| Ok(()),
             applications,
         )
@@ -71,6 +89,7 @@ impl LedgerState {
             intent,
             commitment,
             block_miner,
+            0,
             checkpoint,
             crate::program::application::Applications::default().executor(),
         )
@@ -81,6 +100,7 @@ impl LedgerState {
         intent: &CoinTransition,
         commitment: AuthorizationCommitment,
         block_miner: ProgramId,
+        shielded_delta: i64,
         mut checkpoint: impl FnMut(TransitionPoint) -> Result<(), StateError>,
         applications: &dyn crate::program::application::ApplicationExecutor,
     ) -> Result<CoinRollbackJournal, StateError> {
@@ -108,8 +128,18 @@ impl LedgerState {
                 .try_fold(intent.charges.miner_fee.as_zeno(), |total, (_, amount)| {
                     total.checked_add(*amount).ok_or(StateError::AmountOverflow)
                 })?;
+            let (unshielded, shielded) = if shielded_delta < 0 {
+                (shielded_delta.unsigned_abs(), 0)
+            } else {
+                (
+                    0,
+                    u64::try_from(shielded_delta).map_err(|_| StateError::AmountOverflow)?,
+                )
+            };
             let expected_burn = input_total
-                .checked_sub(output_total)
+                .checked_add(unshielded)
+                .and_then(|amount| amount.checked_sub(output_total))
+                .and_then(|amount| amount.checked_sub(shielded))
                 .ok_or(StateError::InvalidTransition)?;
             let allowed_inputs = inputs.iter().copied().collect();
             let mut host = KernelCoinHost {
@@ -130,12 +160,13 @@ impl LedgerState {
             };
 
             applications
-                .execute_coin(
+                .execute_coin_with_shielded_delta(
                     &mut host,
                     inputs,
                     &outputs,
                     block_miner,
                     intent.charges.miner_fee.as_zeno(),
+                    shielded_delta,
                 )
                 .map_err(|error| match error {
                     crate::program::system::coin_program::TransferError::Host(error) => error,

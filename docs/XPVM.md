@@ -65,8 +65,8 @@ Version 1 rejects these opcodes. Existing v1 bytecode remains executable.
 amount in zeno. `ASSET_TRANSFER` adds a 32-byte asset contract ID before the same
 recipient/amount encoding; its amount is asset base units. `Owner` is a one-byte
 tag 0, followed by the 32-byte ProgramId.
-These initial instructions support amounts up to u64::MAX, including for assets
-whose ledger accounting uses u128.
+These initial instructions support amounts up to u64::MAX for both coins and
+assets. Canonical asset units and supply limits are u64.
 
 The VM proposes transfers; kernel settlement selects only `Owner::Program`
 shares belonging to the executing ProgramId. It selects up to 256 inputs per
@@ -89,9 +89,9 @@ or `program-mint`. Inspect balances using `program-account --program-id HEX_ID`
 or `GET /program/account/HEX_ID`. See the [owner-controlled vault example](../examples/vault/README.md).
 
 CoinOutput's Borsh recipient uses a tagged Program owner,
-coin state-weight accounting, and chain-spec 3/schema 1 compatibility.
-Old serialized transactions must not be reused with this format. A database
-from chain-spec 2 migrates in place under the current protocol; see
+coin state-weight accounting, and chain-spec 7/schema 1 compatibility.
+Old serialized transactions must not be reused with this format. Earlier chain
+identities require a fresh database; see
 [storage compatibility](PROGRAM_CALL.md#storage-and-compatibility). All peers
 must run the matching protocol version.
 
@@ -108,8 +108,8 @@ transfer. Register must precede mint. Versions 1 and 2 reject issuance opcodes.
 | Field | Encoding |
 | --- | --- |
 | name | u32 byte length + 1–64 printable ASCII bytes, no outer whitespace |
-| max_supply | positive u128 LE base units |
-| initial_mint | positive u128 LE base units, no greater than max_supply |
+| max_supply | positive u64 LE base units |
+| initial_mint | positive u64 LE base units, no greater than max_supply |
 | nonce | u64 LE asset creation nonce |
 | skip_if_exists | Borsh bool: 0 or 1 |
 
@@ -124,7 +124,7 @@ no additional initial issuance. Register still incurs its static instruction fue
 | --- | --- |
 | asset | tag 0 + 32-byte AssetContract, or tag 1 for the preceding registered asset |
 | recipient | Borsh Owner: tag 0 + 32-byte ProgramId |
-| amount | positive u128 LE base units |
+| amount | positive u64 LE base units |
 
 Tag 1 requires a preceding register instruction, including when registration is
 skipped. It resolves the program-created asset without embedding an ID that depends
@@ -146,10 +146,9 @@ recipients; sale pricing, payment inspection and access rules remain future VM
 capabilities. See the buildable
 [asset issuer example](../examples/asset_issuer/README.md).
 
-These additional consensus rules change the chain specification identity to
-version 3. All peers must use the matching build. Existing v1/v2 code is accepted
-on the new chain. A database from the immediately preceding chain-spec version 2
-migrates in place; older or otherwise incompatible chain identities are rejected.
+These instructions are included in chain-spec 7. All peers must use a matching
+build. Bytecode versions 1–4 remain accepted on the reset chain; databases from
+previous chain identities are rejected.
 
 
 ## Application bytecode (v4)
@@ -201,8 +200,8 @@ v1–v3. Operand lists show bottom-to-top order, with the last item popped first
 | 35 | bytes.slice | bytes, start, length → checked slice |
 | 36 / 37 | bytes.length / bytes.hash | bytes → length / XPARQ Raw-domain SHA3-256 hash bytes |
 | 40 | coin.transfer | recipient Owner, positive u64-compatible amount → transfer from self |
-| 41 | asset.transfer | asset ID bytes, recipient Owner, positive u128 amount → transfer from self |
-| 42 | asset.mint | asset ID bytes, recipient Owner, positive u128 amount → mint under self's authority |
+| 41 | asset.transfer | asset ID bytes, recipient Owner, positive u64 amount → transfer from self |
+| 42 | asset.mint | asset ID bytes, recipient Owner, positive u64 amount → mint under self's authority |
 | 43 | program.call | target Program Owner, input bytes → child return integer |
 | 44 | incoming.coin | authenticated coin payment to this frame → amount in zeno |
 | 45 | asset.register | Borsh RegisterAssetRequest bytes → resolved asset ID bytes |
@@ -210,7 +209,7 @@ v1–v3. Operand lists show bottom-to-top order, with the last item popped first
 | 48 | program.call.value | target Program Owner, input bytes, positive coin amount → child return integer |
 | 49 | height | consensus execution height → integer |
 | 4a | deployer | deploying ProgramId as Owner; grants no implicit authority |
-| 4b | asset.burn | asset ID bytes, positive u128 amount → burn own shares under kernel rules |
+| 4b | asset.burn | asset ID bytes, positive u64 amount → burn own shares under kernel rules |
 | 4c | asset.transfer.outputs | Borsh transfer request bytes → split asset shares across multiple recipients |
 
 Static transfer/register/mint opcodes 06–09 are v2/v3 instructions and are not
@@ -220,7 +219,7 @@ still binds the mint authority and asset ownership to the executing program.
 
 `asset.transfer.outputs` consumes one bytes value containing a Borsh
 `AssetContract` followed by a Borsh `Vec<AssetOutput>`. Each output has a Program
-Owner and a positive u128 asset amount. The list must contain 1–255 outputs; the
+Owner and a positive u64 asset amount. The list must contain 1–255 outputs; the
 kernel selects the executing program's shares to cover their combined amount and
 returns any remainder as change. The call is atomic. It costs the normal transfer
 fuel, one additional fuel per listed output, and one per selected input. With the
@@ -306,11 +305,10 @@ all input bytes and payment outputs. `/program/quote` additionally returns
 `vm_return_value` as a decimal string (null for non-VM calls); this is a preview,
 not a committed transaction receipt.
 
-The current protocol uses chain-spec version 3 and database schema 1. Coin and
-asset share IDs are 32 bytes. Bytecode versions 1–4 remain supported with the
-current program-only Owner encoding. Databases from chain-spec version 2 migrate
-in place and keep blocks and state; their old snapshots trigger one full replay.
-Other chain identities and incompatible schemas are rejected.
+The current protocol uses chain-spec version 7 and database schema 1. Coin and
+asset share IDs are 32 bytes; asset units are `u64`. Bytecode versions 1–4 remain
+supported with program-only ownership. Shielded protocol v1 and its pinned
+circuit require a reset; previous chain identities do not migrate in place.
 
 Read public application storage with `GET /program/state/HEX_ID/HEX_KEY`.
 The key is 1–128 decoded bytes. The response contains a hex value (null for a

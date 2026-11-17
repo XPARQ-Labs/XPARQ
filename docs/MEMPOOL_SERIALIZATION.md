@@ -153,6 +153,6 @@ Workspace mining, gossip, snapshot recovery and reorg tests verify integration.
 
 
 The recorded benchmarks above predate the chain-spec 7 salted-account reset.
-Current authorization proofs add a fixed 32-byte salt; rerunning the benchmarks
+Current authorization proofs carry a 16-byte salt; rerunning the benchmarks
 therefore reports larger encoded transaction sizes. The cache/counting mechanisms
 and benchmark scopes are unchanged.

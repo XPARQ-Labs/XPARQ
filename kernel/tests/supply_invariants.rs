@@ -225,11 +225,11 @@ fn aggregate_overflow_and_impossible_accounting_are_rejected() {
         .collect::<std::collections::BTreeMap<_, _>>();
     let asset = *records.keys().next().unwrap();
     let record = records.get_mut(&asset).unwrap();
-    record.metadata.max_supply = kernel::monetary::asset::Unit::from_units(u128::MAX);
-    record.total_minted = kernel::monetary::asset::Unit::from_units(u128::MAX);
-    record.supply = kernel::monetary::asset::Unit::from_units(u128::MAX);
+    record.metadata.max_supply = kernel::monetary::asset::Unit::from_units(u64::MAX);
+    record.total_minted = kernel::monetary::asset::Unit::from_units(u64::MAX);
+    record.supply = kernel::monetary::asset::Unit::from_units(u64::MAX);
     shares.values_mut().next().unwrap().amount =
-        kernel::monetary::asset::Unit::from_units(u128::MAX);
+        kernel::monetary::asset::Unit::from_units(u64::MAX);
     shares.insert(
         kernel::monetary::asset::Share::from_bytes([5; HASH_SIZE]),
         kernel::monetary::asset::AssetShare::new(
@@ -278,6 +278,11 @@ struct StateFixture {
     coin: kernel::ledger::CoinRecord,
     programs: kernel::program::ProgramRegistry,
     extensions: kernel::program::system::script::state::ExtensionState,
+    shielded: kernel::shielded::ShieldedPoolState,
+    shielded_assets: std::collections::BTreeMap<
+        kernel::monetary::asset::AssetContract,
+        kernel::shielded::ShieldedPoolState,
+    >,
 }
 
 impl StateFixture {

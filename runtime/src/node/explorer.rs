@@ -1068,6 +1068,10 @@ fn program_transaction_response(
             serde_json::json!({"type":"vm_call","deployed_program_id":hex::encode(id)})
         }
 
+        Ok(DecodedProgramCall::Shielded(shielded)) => {
+            serde_json::json!({"type":"shielded_transfer","shielded":shielded_public_summary(&shielded)})
+        }
+
         Err(_) => serde_json::Value::Null,
     };
 
@@ -1087,6 +1091,11 @@ pub(super) fn program_recipients(tx: &kernel::program::AuthorizedProgramInvocati
             v.outputs.iter().map(|o| o.recipient).collect()
         }
 
+        Ok(DecodedProgramCall::Shielded(transaction)) => transaction
+            .transparent_output
+            .map(|(_, recipient)| vec![recipient])
+            .unwrap_or_default(),
+
         _ => vec![],
     }
 }
@@ -1104,6 +1113,7 @@ fn program_activity_response(
         script::execute::{DecodedProgramCall, decode_program},
     };
 
+    let mut shielded_summary = None;
     let (operation, asset, amount) = match decode_program(&tx.call) {
         Ok(DecodedProgramCall::Asset(AssetCall::Register(v))) => {
             let asset = Metadata::new(
@@ -1134,7 +1144,7 @@ fn program_activity_response(
                         o.recipient == Owner::Program(program_id)
                     }
                 })
-                .fold(0_u128, |sum, o| sum.saturating_add(o.amount.as_units()));
+                .fold(0_u64, |sum, o| sum.saturating_add(o.amount.as_units()));
 
             ("transfer", v.asset.to_string(), amount)
         }
@@ -1147,10 +1157,47 @@ fn program_activity_response(
 
         Ok(DecodedProgramCall::Vm(id)) => ("vm_call", hex::encode(id), 0),
 
+        Ok(DecodedProgramCall::Shielded(shielded)) => {
+            shielded_summary = Some(shielded_public_summary(&shielded));
+            (
+                "shielded_transfer",
+                shielded.asset.to_string(),
+                u64::try_from(shielded.transparent_delta.unsigned_abs()).unwrap_or(u64::MAX),
+            )
+        }
+
         Err(_) => ("invalid", String::new(), 0),
     };
 
-    serde_json::json!({"program_id":tx.call.program.0,"opcode":tx.call.opcode,"operation":operation,"asset":asset,"amount":amount.to_string()})
+    serde_json::json!({"program_id":tx.call.program.0,"opcode":tx.call.opcode,"operation":operation,"asset":asset,"amount":amount.to_string(),"shielded":shielded_summary})
+}
+
+fn shielded_public_summary(
+    transaction: &kernel::shielded::ShieldedTransaction,
+) -> serde_json::Value {
+    serde_json::json!({
+        "format_version": transaction.format_version,
+        "asset": hex::encode(transaction.asset.as_bytes()),
+        "anchor": hex::encode(transaction.anchor.as_bytes()),
+        "nullifiers": transaction.nullifiers.iter().map(|value| hex::encode(value.as_hash().as_bytes())).collect::<Vec<_>>(),
+        "outputs": transaction.outputs.iter().map(|value| hex::encode(value.as_hash().as_bytes())).collect::<Vec<_>>(),
+        "transparent_inputs": transaction.transparent_inputs.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        "transparent_output": transaction.transparent_output.map(|(amount, recipient)| serde_json::json!({
+            "amount": amount.to_string(),
+            "recipient": asset_owner_response(recipient),
+        })),
+        "transparent_delta": transaction.transparent_delta.to_string(),
+        "ciphertext_bytes": transaction.encrypted_outputs.iter().map(|note| note.ciphertext.len()).sum::<usize>(),
+        "proof_bytes": transaction.proof.len(),
+        "xpq_fee_payment": transaction.xpq_fee_payment.as_deref().map(|fee| serde_json::json!({
+            "asset": hex::encode(fee.asset.as_bytes()),
+            "anchor": hex::encode(fee.anchor.as_bytes()),
+            "nullifiers": fee.nullifiers.len(),
+            "outputs": fee.outputs.len(),
+            "transparent_delta": fee.transparent_delta.to_string(),
+            "proof_bytes": fee.proof.len(),
+        })),
+    })
 }
 
 fn program_asset_summaries(

@@ -48,6 +48,11 @@ fn funded() -> LedgerState {
             },
             state.programs(),
             state.extensions(),
+            kernel::shielded::ShieldedPoolState::default(),
+            std::collections::BTreeMap::<
+                kernel::monetary::asset::AssetContract,
+                kernel::shielded::ShieldedPoolState,
+            >::new(),
         ))
         .unwrap(),
     )
@@ -81,7 +86,7 @@ fn invocation(state: &LedgerState, call: ProgramCall) -> AuthorizedProgramInvoca
             call: call.clone(),
             payment,
             authorization: AccountAuthorization {
-                salt: [0; 32],
+                salt: [0; 16],
                 public_key: seed.public_key(),
                 signature: seed.sign(commitment.as_bytes()),
             },
@@ -278,7 +283,7 @@ fn tampered_authorizations_and_payments_leave_the_complete_state_unchanged() {
         program_invocation_commitment(changed.signer, &changed.call, &changed.payment, chain)
             .unwrap();
     changed.authorization = AccountAuthorization {
-        salt: [0; 32],
+        salt: [0; 16],
         public_key: attacker.public_key(),
         signature: attacker.sign(commitment.as_bytes()),
     };
@@ -410,7 +415,7 @@ fn extension_register_and_mint_use_kernel_supply_and_ownership_checks() {
         call: stale,
         payment,
         authorization: AccountAuthorization {
-            salt: [0; 32],
+            salt: [0; 16],
             public_key: seed.public_key(),
             signature: seed.sign(commitment.as_bytes()),
         },

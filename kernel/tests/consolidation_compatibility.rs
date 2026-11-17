@@ -1,7 +1,7 @@
 //! Frozen values captured from the working tree before crate consolidation.
 
 #[test]
-#[cfg(feature = "mainnet")]
+#[cfg(all(feature = "mainnet", feature = "shielded"))]
 fn mainnet_genesis_and_chain_spec_match_the_current_structure() {
     use kernel::{codec, genesis};
     assert_eq!(
@@ -12,12 +12,12 @@ fn mainnet_genesis_and_chain_spec_match_the_current_structure() {
         ]
     );
     // The zero-valued native CoinContract is committed to this chain identity.
-    assert_eq!(genesis::CHAIN_SPEC_VERSION, 1);
+    assert_eq!(genesis::CHAIN_SPEC_VERSION, 7);
     assert_eq!(
         genesis::chain_spec_hash().unwrap().into_bytes(),
         [
-            214, 203, 93, 185, 196, 175, 20, 63, 33, 123, 83, 191, 223, 186, 224, 48, 31, 241, 100,
-            123, 18, 122, 225, 238, 182, 156, 145, 113, 207, 102, 7, 188
+            248, 215, 30, 126, 68, 72, 254, 153, 182, 33, 17, 24, 93, 103, 40, 192, 190, 231, 25,
+            143, 53, 243, 81, 32, 199, 26, 27, 33, 102, 191, 56, 177
         ]
     );
     assert_ne!(

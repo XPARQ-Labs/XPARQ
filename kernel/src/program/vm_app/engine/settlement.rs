@@ -37,9 +37,11 @@ impl Engine<'_> {
             let account = self.assets.entry((id, value.asset)).or_default();
             account.0 = account
                 .0
-                .checked_add(value.amount.as_units())
+                .checked_add(u128::from(value.amount.as_units()))
                 .ok_or(ExecutionError::ArithmeticOverflow)?;
-            account.1.insert((Reverse(value.amount.as_units()), share));
+            account
+                .1
+                .insert((Reverse(u128::from(value.amount.as_units())), share));
         }
         self.accounts_ready.insert(id);
         Ok(())
@@ -53,9 +55,11 @@ impl Engine<'_> {
                 let account = self.assets.entry((id, value.asset)).or_default();
                 account.0 = account
                     .0
-                    .checked_sub(value.amount.as_units())
+                    .checked_sub(u128::from(value.amount.as_units()))
                     .ok_or(ExecutionError::SettlementFailed)?;
-                account.1.remove(&(Reverse(value.amount.as_units()), share));
+                account
+                    .1
+                    .remove(&(Reverse(u128::from(value.amount.as_units())), share));
             }
             if let Some(value) = self.state.extensions.assets.shares().get(&share)
                 && self.accounts_ready.contains(&value.owner.program())
@@ -64,9 +68,11 @@ impl Engine<'_> {
                 let account = self.assets.entry((id, value.asset)).or_default();
                 account.0 = account
                     .0
-                    .checked_add(value.amount.as_units())
+                    .checked_add(u128::from(value.amount.as_units()))
                     .ok_or(ExecutionError::ArithmeticOverflow)?;
-                account.1.insert((Reverse(value.amount.as_units()), share));
+                account
+                    .1
+                    .insert((Reverse(u128::from(value.amount.as_units())), share));
             }
         }
         self.asset = Some(match self.asset.take() {
@@ -189,7 +195,12 @@ impl Engine<'_> {
         self.transfer_asset_outputs(
             id,
             asset,
-            vec![AssetOutput::new(recipient, Unit::from_units(amount))],
+            vec![AssetOutput::new(
+                recipient,
+                Unit::from_units(
+                    u64::try_from(amount).map_err(|_| ExecutionError::InvalidOperand)?,
+                ),
+            )],
             false,
         )
     }
@@ -214,7 +225,7 @@ impl Engine<'_> {
     ) -> Result<(), ExecutionError> {
         self.ensure_accounts(id)?;
         let amount = outputs.iter().try_fold(0_u128, |total, output| {
-            let value = output.amount.as_units();
+            let value = u128::from(output.amount.as_units());
             if value == 0 {
                 return Err(ExecutionError::InvalidOperand);
             }
@@ -244,7 +255,7 @@ impl Engine<'_> {
                     .ok_or(ExecutionError::SettlementFailed)?;
                 inputs.push(*share);
                 total = total
-                    .checked_add(value.amount.as_units())
+                    .checked_add(u128::from(value.amount.as_units()))
                     .ok_or(ExecutionError::ArithmeticOverflow)?;
                 if total >= amount {
                     break;
@@ -256,7 +267,12 @@ impl Engine<'_> {
             .checked_sub(amount)
             .ok_or(ExecutionError::SettlementFailed)?;
         if change != 0 {
-            outputs.push(AssetOutput::new(actor, Unit::from_units(change)));
+            outputs.push(AssetOutput::new(
+                actor,
+                Unit::from_units(
+                    u64::try_from(change).map_err(|_| ExecutionError::InvalidOperand)?,
+                ),
+            ));
         }
         if outputs.len() > crate::program::system::asset_program::opcode::MAX_ASSET_OUTPUTS {
             return Err(ExecutionError::ResourceLimit);
@@ -320,7 +336,7 @@ impl Engine<'_> {
                     .ok_or(ExecutionError::SettlementFailed)?;
                 inputs.push(*share);
                 total = total
-                    .checked_add(value.amount.as_units())
+                    .checked_add(u128::from(value.amount.as_units()))
                     .ok_or(ExecutionError::ArithmeticOverflow)?;
                 if total >= amount {
                     break;
@@ -343,8 +359,12 @@ impl Engine<'_> {
             &AssetCall::Burn(Burn {
                 asset,
                 inputs,
-                amount: Unit::from_units(amount),
-                output: Unit::from_units(output),
+                amount: Unit::from_units(
+                    u64::try_from(amount).map_err(|_| ExecutionError::InvalidOperand)?,
+                ),
+                output: Unit::from_units(
+                    u64::try_from(output).map_err(|_| ExecutionError::InvalidOperand)?,
+                ),
             }),
             ExecutionContext {
                 actor: Owner::Program(id),

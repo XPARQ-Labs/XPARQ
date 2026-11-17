@@ -18,13 +18,17 @@ pub(super) fn interactive_menu() -> Result<(), String> {
         println!("11. Program Assets");
         println!("12. Deploy Program");
         println!("13. Manage Accounts");
-        println!("14. Migrate Legacy 32-byte Account");
-        println!("15. Mempool");
-        println!("16. Fee Policy");
-        println!("17. Program State");
-        println!("18. Coin Origin");
-        println!("19. Program Account by ID");
+        println!("14. Mempool");
+        println!("15. Fee Policy");
+        println!("16. Program State");
+        println!("17. Coin Origin");
+        println!("18. Program Account by ID");
+        #[cfg(feature = "shielded")]
+        println!("19. Shielded (XPQ and program assets)");
+        #[cfg(feature = "shielded")]
         println!("20. Exit");
+        #[cfg(not(feature = "shielded"))]
+        println!("19. Exit");
 
         match prompt("Select")?.as_str() {
             "1" => {
@@ -88,12 +92,15 @@ pub(super) fn interactive_menu() -> Result<(), String> {
                     choice => return Err(format!("unknown account action `{choice}`")),
                 }
             }
-            "14" | "migrate" => interactive_legacy_migration()?,
-            "15" | "mempool" => interactive_mempool()?,
-            "16" | "fee-policy" => interactive_fee_policy()?,
-            "17" | "program-state" => interactive_program_state()?,
-            "18" | "coin-origin" => interactive_coin_origin()?,
-            "19" | "program-account" => interactive_program_account()?,
+            "14" | "mempool" => interactive_mempool()?,
+            "15" | "fee-policy" => interactive_fee_policy()?,
+            "16" | "program-state" => interactive_program_state()?,
+            "17" | "coin-origin" => interactive_coin_origin()?,
+            "18" | "program-account" => interactive_program_account()?,
+            #[cfg(feature = "shielded")]
+            "19" => super::shielded::interactive()?,
+            #[cfg(not(feature = "shielded"))]
+            "19" => return Ok(()),
             "20" | "exit" | "quit" => return Ok(()),
             choice => println!("Unknown selection `{choice}`"),
         }
@@ -476,51 +483,6 @@ fn interactive_spend() -> Result<(), String> {
     sign_spend(&args)
 }
 
-fn interactive_legacy_migration() -> Result<(), String> {
-    println!("Migrate all available XPQ from a legacy 32-byte-salt account.");
-    println!("Miner fee and protocol burn are deducted automatically.");
-    println!("Reserved coins cannot be migrated until they are available.");
-
-    let path = prompt_default("Wallet file", DEFAULT_WALLET_PATH)?;
-    let salt = prompt("Legacy account salt (64 hexadecimal characters)")?;
-    wallet::transfer_salt32_from_string(&salt)?;
-    let destination = prompt("Destination Program ID (new 16-byte-salt wallet)")?;
-    program_id_from_string(&destination).map_err(|error| error.to_string())?;
-    let rpc = prompt_default("RPC", default_rpc_addr())?;
-
-    let args = vec![
-        "--wallet".into(),
-        path,
-        "--rpc".into(),
-        rpc,
-        "--legacy-salt".into(),
-        salt,
-        "--to".into(),
-        destination,
-    ];
-    let preview = prepare_legacy_migration(&args)?;
-
-    println!();
-    println!(
-        "Legacy Program ID: {}",
-        kernel::crypto::program_id_to_string(&preview.source_program_id)
-    );
-    println!("Available XPQ: {}", format_amount(preview.available));
-    println!("Destination Program ID: {}", preview.destination_program_id);
-    println!(
-        "Destination amount: {}",
-        format_amount(preview.destination_amount)
-    );
-    println!("Miner fee: {}", format_amount(preview.miner_fee));
-    println!("Protocol burn: {}", format_amount(preview.protocol_burn));
-    if prompt("Type MIGRATE to broadcast this transaction")? != "MIGRATE" {
-        println!("Migration cancelled.");
-        return Ok(());
-    }
-
-    submit_or_print_transaction(&args, &preview.transaction)
-}
-
 fn interactive_block_explorer() -> Result<(), String> {
     let rpc = prompt_default("RPC", default_rpc_addr())?;
     println!("1. Program activity");
@@ -554,7 +516,7 @@ fn interactive_block_explorer() -> Result<(), String> {
     Ok(())
 }
 
-fn prompt(label: &str) -> Result<String, String> {
+pub(super) fn prompt(label: &str) -> Result<String, String> {
     print!("{label}: ");
     io::stdout().flush().map_err(|error| error.to_string())?;
     let mut value = String::new();
@@ -564,7 +526,7 @@ fn prompt(label: &str) -> Result<String, String> {
     Ok(value.trim().to_string())
 }
 
-fn prompt_default(label: &str, default: &str) -> Result<String, String> {
+pub(super) fn prompt_default(label: &str, default: &str) -> Result<String, String> {
     let value = prompt(&format!("{label} [{default}]"))?;
     Ok(if value.is_empty() {
         default.to_string()
@@ -586,6 +548,8 @@ pub(super) fn create_wallet(args: &[String]) -> Result<(), String> {
     if let Some(value) = option(args, "--salt") {
         wallet.select_account(wallet::account_salt_from_string(value)?)?;
     }
+    #[cfg(feature = "shielded")]
+    let shielded_address = wallet.initialize_shielded_address()?;
     let program_id = wallet.program_id;
     write_account_wallet(path, &wallet)?;
     println!("signature_account: {account}");
@@ -593,6 +557,8 @@ pub(super) fn create_wallet(args: &[String]) -> Result<(), String> {
         "Program ID: {}",
         kernel::crypto::program_id_to_string(&program_id)
     );
+    #[cfg(feature = "shielded")]
+    println!("Shielded address: {shielded_address}");
     println!("mnemonic: {}", mnemonic.as_str());
     println!("wallet: {path}");
     Ok(())
@@ -607,6 +573,8 @@ pub(super) fn restore_wallet(args: &[String]) -> Result<(), String> {
     if let Some(value) = option(args, "--salt") {
         wallet.select_account(wallet::account_salt_from_string(value)?)?;
     }
+    #[cfg(feature = "shielded")]
+    let shielded_address = wallet.initialize_shielded_address()?;
     let program_id = wallet.program_id;
     write_account_wallet(path, &wallet)?;
     println!("signature_account: {account}");
@@ -614,6 +582,8 @@ pub(super) fn restore_wallet(args: &[String]) -> Result<(), String> {
         "Program ID: {}",
         kernel::crypto::program_id_to_string(&program_id)
     );
+    #[cfg(feature = "shielded")]
+    println!("Shielded address: {shielded_address}");
     println!("wallet: {path}");
     Ok(())
 }

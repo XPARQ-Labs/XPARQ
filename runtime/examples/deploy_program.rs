@@ -93,7 +93,7 @@ fn run() -> Result<(), String> {
             deploy: program.clone(),
             payment,
             authorization: AccountAuthorization {
-                salt: [0; 32],
+                salt: [0; 16],
                 public_key: seed.public_key(),
                 signature: placeholder.clone(),
             },

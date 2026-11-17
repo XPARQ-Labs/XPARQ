@@ -16,7 +16,7 @@ forces later mutation to detach shared paths.
 
 After a successful operation, the kernel subtracts all previous touched shares,
 then adds their final values. Subtracting first avoids transient overflow during
-transfers near the u128 limit. Register, mint, transfer and burn all use the same
+transfers near the u64 asset-unit limit. Register, mint, transfer and burn all use the same
 journal path. Rollback applies the inverse changes. A failed operation restores
 its original data and summary, including changes that failed after consuming
 inputs. Multiple operations can accumulate pending assets before validation.
@@ -50,7 +50,7 @@ cannot supply totals, pending flags or summary roots.
 
 Tests compare maintained totals with independent share scans through multiple
 pending assets, registration, mint, transfer, burn, reverse journals and failed
-transfers after input consumption. They exercise the u128 boundary, fork isolation,
+transfers after input consumption. They exercise the u64 asset-unit boundary, fork isolation,
 concurrency, stale summaries, raw data corruption, fresh deserialization and exact
 historical encoding. Existing tests reject invalid metadata, unknown asset shares,
 zero shares, overflow and inconsistent supply. A deliberately forged internal

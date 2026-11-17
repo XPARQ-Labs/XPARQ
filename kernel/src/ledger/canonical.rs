@@ -30,6 +30,10 @@ mod state_view;
 pub use error::LedgerError;
 pub use snapshot::{LedgerSnapshot, SnapshotRestoreMetrics};
 
+#[cfg(all(test, feature = "shielded"))]
+#[path = "applied/tests/shielded_lifecycle.rs"]
+mod shielded_lifecycle_tests;
+
 /// Live ledger state is changed through validated application and restoration.
 /// Read access does not grant permission to replace the monetary state.
 ///

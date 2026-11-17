@@ -73,6 +73,9 @@ impl LedgerState {
             coin: Some(coin),
             program: Some(program),
             extension: None,
+            shielded: None,
+            shielded_asset: None,
+            shielded_asset_shares: None,
         })
     }
 }

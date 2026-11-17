@@ -18,6 +18,27 @@ impl LedgerState {
         if let Some(extension) = journal.extension {
             staged.extensions.assets.rollback(extension);
         }
+        if let Some(asset_shares) = journal.shielded_asset_shares {
+            staged.extensions.assets.rollback(asset_shares);
+        }
+        if let Some((asset, shielded_asset)) = journal.shielded_asset {
+            let pool = staged
+                .shielded_assets
+                .get_mut(&asset)
+                .ok_or(StateError::InvalidTransition)?;
+            pool.rollback(shielded_asset)
+                .map_err(|_| StateError::InvalidTransition)?;
+            if pool.note_count() == 0 && pool.spent_count() == 0 {
+                staged.shielded_assets.remove(&asset);
+            }
+        }
+
+        if let Some(shielded) = journal.shielded {
+            staged
+                .shielded
+                .rollback(shielded)
+                .map_err(|_| StateError::InvalidTransition)?;
+        }
 
         if let Some(coin) = journal.coin {
             staged.rollback_coin(coin)?;

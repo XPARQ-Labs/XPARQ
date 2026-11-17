@@ -15,13 +15,12 @@ use kernel::{
 };
 use serde::Deserialize;
 use wallet::{
-    AccountWallet, account_wallet_file_bytes, account_wallet_for_legacy_transfer_from_file_bytes,
-    account_wallet_from_bip39_mnemonic, account_wallet_from_file_bytes, generate_bip39_mnemonic,
-    wallet_program_id_from_file_bytes,
+    AccountWallet, account_wallet_file_bytes, account_wallet_from_bip39_mnemonic,
+    account_wallet_from_file_bytes, generate_bip39_mnemonic, wallet_program_id_from_file_bytes,
 };
 use zeroize::{Zeroize, Zeroizing};
 
-const DEFAULT_WALLET_PATH: &str = "wallet.json";
+const DEFAULT_WALLET_PATH: &str = "wallet.dat";
 const AUTOMATIC_FEE_ZENO_PER_BYTE: u64 = 8;
 const MAX_FEE_CONVERGENCE_ROUNDS: usize = 8;
 const MAX_BATCH_TRANSFER_OUTPUTS: usize = 255;
@@ -41,14 +40,6 @@ impl LoadedWallet {
         intent: CoinTransition,
     ) -> Result<kernel::program::AuthorizedProgramInvocation, String> {
         self.0.sign_xpq_transfer(intent)
-    }
-
-    fn sign_legacy_onchain_spend(
-        &self,
-        salt: kernel::crypto::AuthorizationSalt,
-        intent: CoinTransition,
-    ) -> Result<kernel::program::AuthorizedProgramInvocation, String> {
-        self.0.sign_xpq_transfer_with_legacy_salt(salt, intent)
     }
 }
 fn default_rpc_addr() -> &'static str {
@@ -180,6 +171,9 @@ pub fn run(mut args: Vec<String>) -> Result<(), String> {
         Some("sign-spend") => sign_spend(&args[1..]),
         Some("consolidate") => consolidate_coin_utxos(&args[1..]),
 
+        #[cfg(feature = "shielded")]
+        Some(command) if command.starts_with("shielded-") => shielded::command(command, &args[1..]),
+
         Some(command) if command.starts_with("program-") => program::command(command, &args[1..]),
 
         Some("version") | Some("--version") | Some("-V") => {
@@ -206,7 +200,7 @@ mod util;
 mod utxo;
 mod wallet_file;
 
-use wallet_file::{load_wallet, load_wallet_for_legacy_transfer, write_account_wallet};
+use wallet_file::{load_wallet, write_account_wallet};
 
 use cli::{create_wallet, interactive_menu, manage_accounts, print_program_id, restore_wallet};
 use util::{format_amount, has_flag, option, parse_amount, print_help, repeated_options};
@@ -214,9 +208,7 @@ use util::{format_amount, has_flag, option, parse_amount, print_help, repeated_o
 use balance::print_balance;
 use history::print_history;
 use rpc::{http_get_json, http_post_bytes};
-use transaction::{
-    consolidate_coin_utxos, prepare_legacy_migration, sign_spend, submit_or_print_transaction,
-};
+use transaction::{consolidate_coin_utxos, sign_spend};
 use utxo::print_utxo_tracker;
 
 #[cfg(test)]
@@ -226,3 +218,5 @@ use history::{parse_history_limit, validate_history_cursor};
 mod tests;
 
 mod program;
+#[cfg(feature = "shielded")]
+mod shielded;

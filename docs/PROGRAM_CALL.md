@@ -26,6 +26,21 @@ One monetary system program handles all monetary methods:
 | 2 | Create asset | Canonical Register payload |
 | 3 | Mint asset | Canonical Mint payload including asset contract |
 | 4 | Burn | Currency byte: 0 coin, 1 asset; then currency-specific data |
+| 5 | Shielded | Borsh v1 transaction envelope, bound to one `AssetContract` |
+
+Shielded v1 selects one asset per transaction. The canonical asset ID appears
+in the envelope and as a public proof input; it is also included in every note
+commitment. All action proofs in the bundle share that ID. A transaction cannot
+combine notes from different assets. Non-XPQ calls include a second, independent
+shielded XPQ proof whose withdrawal funds the exact miner fee and protocol burn.
+XPQ Shield consumes transparent inputs; XPQ Unshield creates transparent outputs.
+Private XPQ transfers and non-XPQ calls have no transparent XPQ inputs. Explorer responses may show the asset ID and
+other public transaction metadata, but never decrypted note contents.
+The 32-byte ID is split into two 128-bit little-endian limbs, each zero-padded
+to 32 bytes and decoded as a canonical Pallas base-field element. These limbs
+occupy public input rows 0 and 1 and follow the recipient coordinates in the
+Poseidon note-commitment input. Frozen vectors are in
+`kernel/tests/vectors/shielded_asset_id_v1.txt`.
 
 Coin transfer uses currency byte 0 with no additional data: its inputs, outputs
 and miner fee come exclusively from the signed payment. The historical empty
@@ -103,42 +118,34 @@ receive no XPQ. See [OpenAPI](openapi.json) for routes.
 
 ## Storage and compatibility
 
-Current chain spec version is **3**, storage schema **1**, and newly written
-snapshot version **3**. The snapshot loader supports the legacy v1 representation
-only when its decoder and chain/schema checks accept it; v2 is not accepted by
-this loader. Snapshots must match chain identity, checksum, canonical log and
-state invariants. If no snapshot qualifies, startup replays from genesis.
+Current chain spec version is **7**, storage schema **1**, and newly written
+snapshot version **3**. This is a reset: previous chain identities are rejected
+without metadata migration. Use a fresh data directory. Snapshots must match
+chain identity, checksum, canonical log and state invariants; otherwise startup
+replays the compatible canonical history.
 
-Databases from the immediately preceding chain-spec version 2 migrate their
-metadata in place and retain blocks and state. Their old snapshots trigger one
-full replay from stored history. Schema-mismatched databases are rejected, and
-legacy asset balances are not imported. The chain-spec hash commits to the
-actual rules and formats; a version number alone cannot make incompatible state
-readable.
+The identity commits to shielded protocol v1, the pinned circuit verifying key,
+proof parameters, per-asset state format, and whether the build supports shielded
+verification. All supported node network features enable shielded. A kernel build
+without shielded has a distinct chain identity.
+
+See [shielded protocol and validation](SHIELDED.md).
 
 ## Verification status and remaining gates
 
-On 8 October 2026, after the salted-account and 32-byte share changes, the full
-workspace test suite passed. Coverage includes authorization, monetary effects,
-VM, supply and state roots, snapshot/restart, mempool persistence, and network
-sync/reorg. The three-node program lifecycle passed as part of the network suite
-(8 tests, 121.53 s). The devnet all-target build check also passed.
-Rust formatting, Markdown local links and OpenAPI JSON are checked separately.
-Existing vendor warnings remain; these checks do not replace a security audit.
-
-The chain-spec identity fixtures and Phase 4 vectors are reconciled for version 1:
-`bounded_work_rules_have_frozen_mainnet_chain_spec_identity`,
-`frozen_phase4_vectors_match_execution`, and
-`mainnet_genesis_and_chain_spec_match_the_current_structure` pass.
-The explicitly enabled wallet CLI lifecycle tests last passed on 3 October 2026;
-they were not rerun as part of the default workspace suite on 8 October.
-See [roadmap](../ROADMAP.md) and [security gates](SECURITY_ROADMAP.md).
+Current shielded validation is recorded in [Shielded](SHIELDED.md#validation).
+The chain-spec 7 identity, Phase 4 vectors, and genesis structure fixtures are
+reconciled. Proof-based lifecycle checks cover XPQ and assets, exact fee funding,
+malformed proofs, replay rejection, rollback and snapshot restoration. The wallet
+and runtime suites separately cover cache/reorg behavior, decoding, explorer
+metadata, quote limits and persistence. Historical October test reports predate
+this reset and should not be used as evidence for the current protocol.
 
 ```bash
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --offline
 cargo check --workspace --all-targets --offline
-cargo test --workspace --offline
+cargo test --workspace --release --offline --locked
 cargo build -p node -p wallet --bins --offline
 cargo test -p wallet --test program_e2e --offline -- --ignored --test-threads=1
 cargo test -p node --test network_e2e --offline program_lifecycle_gossips_across_three_nodes_and_rolls_back_on_reorg -- --nocapture
@@ -155,22 +162,22 @@ have one display/CLI/RPC format: exactly 64 hexadecimal characters. Public RPC
 owner objects have type `program` and a hex value. Legacy wallet-identity endpoints
 are removed; balance/history queries operate on ProgramId.
 
-Chain-spec version 1 and database schema 1 require an updated node and a new
+Chain-spec version 7 and database schema 1 require an updated node and a new
 compatible database. No existing-chain migration is provided.
 
 
-## Salted signature accounts (chain-spec 7)
+## Salted signature accounts
 
-Every `AccountAuthorization` encodes `salt: [u8;32]`, then the existing public-key
-and signature fields. This is a fixed 32-byte array, not a length-prefixed Vec.
-The signature-policy v2 derives the signer from scheme, key and salt. The call,
+Every `AccountAuthorization` encodes `salt: [u8;16]`, then the existing public-key
+and signature fields. The signature-policy v3 derives the signer directly from
+the 16-byte salt, scheme and key. The call,
 signer, payment and chain are already bound by the signed commitment, so changing
 salt or relabeling a signer cannot replay an authorization across accounts. The
 same proof layout applies to deploy authorization. Quote/submission APIs consume
-this updated canonical binary format. Salted authorization preserves the Owner
-layout; the subsequent chain-spec 8 change expands share IDs to 32 bytes. Node quoting and wallet sizing include the additional 32 proof bytes.
+this updated canonical binary format. Authorization has no 32-byte salt mode.
+Salted authorization preserves the Owner layout.
 
-## Full-width share identifiers (chain-spec 8)
+## Full-width share identifiers
 
 CoinShare and asset Share use full domain-separated SHA3-256 outputs: 32 bytes
 in canonical encoding and 64 hexadecimal characters in CLI/RPC/explorer output.

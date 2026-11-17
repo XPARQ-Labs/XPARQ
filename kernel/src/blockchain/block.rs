@@ -532,7 +532,7 @@ mod p3e_replay_tests {
             call,
             payment: intent,
             authorization: AccountAuthorization {
-                salt: [0; 32],
+                salt: [0; 16],
                 public_key: seed.public_key(),
                 signature: seed.sign(commitment.as_bytes()),
             },

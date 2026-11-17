@@ -5,6 +5,7 @@ mod error;
 pub mod hash;
 pub mod mldsa;
 pub mod program_id;
+pub mod shielded_address;
 pub mod signature;
 pub mod slhdsa;
 
@@ -21,6 +22,7 @@ pub use codec::{
 pub use error::CryptoError;
 pub use hash::*;
 pub use program_id::*;
+pub use shielded_address::*;
 pub use signature::*;
 
 #[derive(

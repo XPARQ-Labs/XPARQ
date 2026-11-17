@@ -357,19 +357,18 @@ Example:
 ### Advertise a DDNS hostname
 
 If your public IPv6 changes, advertise your own DDNS hostname instead of an IP
-literal. For the operator of the XPARQ DDNS bootstrap node:
+literal. Replace `node.example.org` with a hostname you control:
 
 ```bash
 ./target/release/node run \
   --p2p '[::]:6677' \
   --rpc '[::]:6666' \
-  --public-addr xparqnode.duckdns.org:6677
+  --public-addr node.example.org:6677
 ```
 
-Other node operators should substitute their own hostname. Configure an external
-DDNS updater to keep its AAAA record current. The node preserves and shares the
-hostname through peer storage and discovery, resolves it again on reconnect,
-and refreshes its advertised public IP fallbacks every 60 seconds. See
+Configure an external DDNS updater to keep its AAAA record current. The node
+preserves configured hostnames in peer storage, resolves them again on reconnect,
+and refreshes the public IP addresses shared through discovery every 60 seconds. See
 [IPv6 and DDNS networking](docs/IPV6_DDNS.md).
 
 ### Automatic NAT traversal
@@ -497,13 +496,12 @@ XPARQ Wallet
 11. Program Assets
 12. Deploy Program
 13. Manage Accounts
-14. Migrate Legacy 32-byte Account
-15. Mempool
-16. Fee Policy
-17. Program State
-18. Coin Origin
-19. Program Account by ID
-20. Exit
+14. Mempool
+15. Fee Policy
+16. Program State
+17. Coin Origin
+18. Program Account by ID
+19. Exit
 ```
 
 **Transfer** sends XPQ to one recipient. **Batch Transfer** can split XPQ coin
@@ -526,14 +524,14 @@ Or CLI:
 The default wallet file is:
 
 ```text
-wallet.json
+wallet.dat
 ```
 
 A custom wallet path can be supplied:
 
 ```bash
 ./target/release/wallet new \
-  --wallet my-wallet.json
+  --wallet my-wallet.dat
 ```
 
 By default, wallet creation uses the `mldsa44` signature account.
@@ -554,7 +552,7 @@ Example:
 ```bash
 ./target/release/wallet new \
   --account mldsa44 \
-  --wallet wallet.json
+  --wallet wallet.dat
 ```
 
 > [!IMPORTANT]
@@ -564,7 +562,7 @@ Example:
 
 ```bash
 ./target/release/wallet program-id \
-  --wallet wallet.json
+  --wallet wallet.dat
 ```
 
 This command replaces `wallet address`. Transfer recipients use the same
@@ -578,10 +576,10 @@ Restore the mnemonic with the original signature scheme into a new wallet file:
 ./target/release/wallet restore \
   --mnemonic "YOUR MNEMONIC PHRASE" \
   --account mldsa44 \
-  --wallet restored-wallet.json
+  --wallet restored-wallet.dat
 ```
 
-Current wallet files use version 2 and store `program_id`, the selected account salt,
+Current wallet files use the binary `wallet.dat` container and store version 2 data including `program_id`, the selected account salt,
 and a list of account salts. One key can control several separate account ProgramIds. Older files containing `address` are
 not converted automatically. Restoring preserves the signing keys, but derives
 a new Program ID under the current policy domain. It does not migrate funds
@@ -593,7 +591,7 @@ With the mainnet RPC running locally:
 
 ```bash
 ./target/release/wallet balance \
-  --wallet wallet.json \
+  --wallet wallet.dat \
   --rpc 127.0.0.1:6666
 ```
 
@@ -711,7 +709,7 @@ the quoted burn plus a relay fee. The operation mempool persists deploys and
 the miner includes them in blocks. The wallet can build and sign deploys:
 
 ```bash
-wallet program-deploy --code program.xpvm --nonce 1 --wallet wallet.json --rpc 127.0.0.1:6666
+wallet program-deploy --code program.xpvm --nonce 1 --wallet wallet.dat --rpc 127.0.0.1:6666
 ```
 
 The wallet selects available coin inputs, obtains the exact protocol burn,
@@ -933,21 +931,18 @@ The default signature account uses a zero salt. Adding a salt generates a new
 ProgramId from the same public/private key and selects that account:
 
 ```bash
-wallet accounts --wallet wallet.json
-wallet account-add --wallet wallet.json
-wallet account-use --salt HEX32 --wallet wallet.json
+wallet accounts --wallet wallet.dat
+wallet account-add --wallet wallet.dat
+wallet account-use --salt HEX32 --wallet wallet.dat
 ```
 
 Account salts are 16 bytes (32 hexadecimal characters). Use
 `account-add --salt HEX32` for a chosen salt. XPQ sends search all recorded accounts and choose one
-with enough available coin for the amount, fee and burn. To spend from an older
-32-byte-salt account, use `wallet sign-spend --legacy-salt HEX64`; that salt is
-used only for that transfer and is not added to the wallet. Other commands that
-require one signer use a wallet account with a 16-byte salt. To recover a
-nondefault wallet account, use `wallet restore ... --salt HEX32`. Preserve the
-salt list with the wallet backup; mnemonic recovery alone cannot reconstruct
-random salts. See [legacy wallet salt migration](wallet_migration.md) for the
-interactive transfer workflow.
+with enough available coin for the amount, fee and burn. Authorization proofs carry the same 16-byte salt; 32-byte account salts are
+not accepted. To recover a nondefault wallet account, use
+`wallet restore ... --salt HEX32`. Preserve the salt list with the wallet
+backup; mnemonic recovery alone cannot reconstruct random salts. See
+[wallet account migration](wallet_migration.md) for moving XPQ between accounts.
 Custom program IDs continue to bind deployer ProgramId, deploy nonce and code hash.
 See [salted ownership and CLI](docs/OWNERSHIP.md).
 See [consensus overview](consensus.md) for active block validation, WBDA,
@@ -955,21 +950,19 @@ emission, and fork-choice rules.
 
 ### Protocol and storage compatibility
 
-The current protocol uses **chain-spec version 3** and **database schema 1**.
-This fresh repository starts at release **1.0.0**. Earlier audit documents retain
-the development version numbers used when those audits were recorded. A database
-from the immediately preceding chain-spec version 2 migrates in place: canonical
-blocks and state are retained. Its old snapshots require one full replay from the
-stored block history, after which the node writes a current snapshot.
-Coin share and asset share identifiers use full domain-separated SHA3-256 hashes
-(32 bytes, displayed as 64 hexadecimal characters). The former 16-byte share
-encoding is rejected. A canonical coin UTXO occupies 73 bytes for state-growth
-burn accounting.
+The current protocol uses **chain-spec version 7**, **shielded transaction
+version 1**, and **database schema 1**. This reset includes 16-byte account salts,
+32-byte share identifiers, per-asset shielded pools, and a pinned Halo2 circuit.
+Use a new data directory: earlier chain identities are rejected without rewriting
+stored metadata. Wallet recovery retains signing material, but old account IDs
+must not be assumed to match the current signature-policy domain.
 
-Databases with a different genesis, incompatible schema, or an unrecognized
-chain-spec identity remain incompatible. This metadata migration does not import
-legacy assets or transactions. See [Program ID compatibility](docs/OWNERSHIP.md#compatibility)
-for wallet identity changes.
+Coin and asset share identifiers use full SHA3-256 hashes (64 hexadecimal
+characters). A canonical coin UTXO occupies 73 bytes for state-growth burn.
+Native XPQ and program assets support Shield, private transfer, and Unshield.
+Asset transfers pay miner fees and protocol burn using a separate shielded XPQ
+proof. See [shielded operations](docs/SHIELDED.md) for CLI usage, privacy boundaries,
+verification commands, and reset requirements.
 
 Check the complete workspace:
 

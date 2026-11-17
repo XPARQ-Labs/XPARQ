@@ -1,6 +1,30 @@
 use super::*;
 use super::{config::*, explorer::*, mempool::*, mining::*, state::*, util::*};
 
+struct RpcConnectionPermit {
+    active: Arc<AtomicUsize>,
+    active_by_ip: Arc<Mutex<std::collections::BTreeMap<std::net::IpAddr, usize>>>,
+    peer_ip: Option<std::net::IpAddr>,
+}
+
+impl Drop for RpcConnectionPermit {
+    fn drop(&mut self) {
+        self.active.fetch_sub(1, Ordering::AcqRel);
+        if let Some(ip) = self.peer_ip {
+            let mut by_ip = self
+                .active_by_ip
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if let Some(count) = by_ip.get_mut(&ip) {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    by_ip.remove(&ip);
+                }
+            }
+        }
+    }
+}
+
 pub(super) fn serve_rpc(path: Option<&str>, listen: &str) -> Result<(), String> {
     let database = database_path(path);
     serve_rpc_database(database, listen)
@@ -58,9 +82,13 @@ pub(super) fn serve_rpc_database(database: PathBuf, listen: &str) -> Result<(), 
                 }
 
                 let database = database.clone();
-                let active = Arc::clone(&active);
-                let active_by_ip = Arc::clone(&active_by_ip);
+                let permit = RpcConnectionPermit {
+                    active: Arc::clone(&active),
+                    active_by_ip: Arc::clone(&active_by_ip),
+                    peer_ip,
+                };
                 thread::spawn(move || {
+                    let _permit = permit;
                     if let Err(error) = handle_rpc_connection(&database, &mut stream) {
                         let _ = write_http_response(
                             &mut stream,
@@ -68,23 +96,36 @@ pub(super) fn serve_rpc_database(database: PathBuf, listen: &str) -> Result<(), 
                             &serde_json::json!({"error": error}),
                         );
                     }
-
-                    active.fetch_sub(1, Ordering::AcqRel);
-                    if let Some(ip) = peer_ip
-                        && let Ok(mut by_ip) = active_by_ip.lock()
-                        && let Some(count) = by_ip.get_mut(&ip)
-                    {
-                        *count = count.saturating_sub(1);
-                        if *count == 0 {
-                            by_ip.remove(&ip);
-                        }
-                    }
                 });
             }
             Err(error) => eprintln!("node: accept RPC connection: {error}"),
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod connection_tests {
+    use super::*;
+
+    #[test]
+    fn rpc_connection_limits_are_released_when_a_worker_unwinds() {
+        let ip = "127.0.0.1".parse().unwrap();
+        let active = Arc::new(AtomicUsize::new(1));
+        let active_by_ip = Arc::new(Mutex::new(std::collections::BTreeMap::from([(ip, 1)])));
+        let permit = RpcConnectionPermit {
+            active: Arc::clone(&active),
+            active_by_ip: Arc::clone(&active_by_ip),
+            peer_ip: Some(ip),
+        };
+        let result = std::panic::catch_unwind(move || {
+            let _permit = permit;
+            panic!("RPC worker failed");
+        });
+        assert!(result.is_err());
+        assert_eq!(active.load(Ordering::Acquire), 0);
+        assert!(active_by_ip.lock().unwrap().is_empty());
+    }
 }
 
 pub(super) fn handle_rpc_connection(database: &Path, stream: &mut TcpStream) -> Result<(), String> {
@@ -205,6 +246,10 @@ pub(super) fn handle_rpc_connection(database: &Path, stream: &mut TcpStream) -> 
                 "vm_created_coin_utxos":vm_quote.created_coin_utxos, "vm_consumed_coin_utxos":vm_quote.consumed_coin_utxos, "tip_hash": ledger.tip_hash().map(|h|hex::encode(h.0)),
             }),
         );
+    }
+    if method == "POST" && route == "/program/shielded-quote" {
+        let response = shielded_quote_response(database, &request.body)?;
+        return write_http_response(stream, 200, &response);
     }
     if method != "GET" {
         return Err("unsupported RPC method".into());
@@ -377,6 +422,9 @@ pub(super) fn handle_rpc_connection(database: &Path, stream: &mut TcpStream) -> 
             if coins_only && (seen_asset_limit || seen_asset_after) {
                 return Err("asset pagination is unavailable on /program/coins".into());
             }
+            if seen_utxo_offset && seen_utxo_after {
+                return Err("use either utxo_offset or utxo_after".into());
+            }
             let pending = read_pending_operations(database)?;
             let program_id = parse_program_id(program_id)?;
             if coins_only {
@@ -496,6 +544,43 @@ pub(super) fn handle_rpc_connection(database: &Path, stream: &mut TcpStream) -> 
         _ => return Err("unknown RPC route".into()),
     };
     write_http_response(stream, 200, &response)
+}
+
+pub(super) fn shielded_quote_response(
+    database: &Path,
+    body: &[u8],
+) -> Result<serde_json::Value, String> {
+    if body.len() > kernel::program::MAX_PROGRAM_INVOCATION_SIZE {
+        return Err("shielded quote exceeds consensus size limit".into());
+    }
+    let Transaction::Program(tx) = canonical_decode(body)
+        .map_err(|error| format!("invalid shielded quote transaction: {error}"))?;
+    let transaction_size =
+        kernel::crypto::canonical_length(&kernel::operation::BlockOperationRef::ProgramCall(&tx))
+            .map_err(|error| error.to_string())?;
+    let minimum_fee = transaction_size
+        .checked_mul(MIN_RELAY_FEE_ZENO_PER_BYTE)
+        .ok_or("shielded miner fee overflow")?;
+    let quoted_miner_fee = tx.payment.charges.miner_fee.as_zeno();
+    let (ledger, _, _, _) = load_or_initialize_header_snapshot(database)?;
+    let chain = kernel::genesis::chain_context().map_err(|error| error.to_string())?;
+    let height = ledger.tip_height().map_or(0, |h| h.0.saturating_add(1));
+    let funding = kernel::consensus::quote_shielded_xpq_funding(
+        *tx,
+        chain,
+        height,
+        ledger.state(),
+        &extension::SystemApplications,
+    )
+    .map_err(|error| format!("invalid shielded quote: {error:?}"))?;
+    Ok(serde_json::json!({
+        "fee_and_burn": funding.as_zeno(),
+        "protocol_burn": funding.as_zeno().saturating_sub(quoted_miner_fee),
+        "minimum_fee": minimum_fee,
+        "transaction_size": transaction_size,
+        "height": height,
+        "tip_hash": ledger.tip_hash().map(|hash| hex::encode(hash.0)),
+    }))
 }
 
 pub(super) fn read_http_request(stream: &mut impl Read) -> Result<HttpRequest, String> {

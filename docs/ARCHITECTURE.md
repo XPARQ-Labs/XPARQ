@@ -211,7 +211,7 @@ requests, synchronous calls between deployed programs, and batched asset
 outputs. The caller program cannot choose the callee's authenticated caller.
 Calls share fuel and rollback; active-frame reentrancy is rejected. Kernel
 monetary validation remains authoritative. The multioutput opcode is included
-in chain-spec version 3. See [v4](XPVM.md#application-bytecode-v4).
+in chain-spec version 4. See [v4](XPVM.md#application-bytecode-v4).
 
 ## Program ownership
 
@@ -230,16 +230,15 @@ the unified monetary dispatcher route, not an ownership ProgramId; monetary
 opcode 1 selects transfer. Account IDs bind policy/scheme/key/salt; deployed IDs
 bind deployer/nonce/code hash. An asset contract ID identifies the asset record.
 
-The current chain-spec is 3, database schema is 1, snapshot format is 3 and
-wallet file format is 2. A database from chain-spec 2 migrates its metadata in
-place and retains blocks and state; its old snapshot requires one full replay.
-Other chain identities and incompatible schemas are rejected. See
-[ProgramCall compatibility](PROGRAM_CALL.md#storage-and-compatibility).
+The current chain-spec is 7, database schema is 1, snapshot format is 3 and
+wallet file format is 2. Chain-spec 7 enables shielded v1 and pins the circuit
+identity. Databases from earlier chain identities require a reset and are rejected
+without metadata migration. See [Shielded](SHIELDED.md).
 
 Application extensibility is bounded by the existing XPVM instructions and hosts.
 The VM hashes bytes with XPARQ Raw-domain SHA3-256, while root transaction
-signature authorization supports ML-DSA44/65/87 and Pure SLH-DSA SHAKE128s/192s/256s. Other signature or ZK
-verifiers are not currently supplied. Other source languages need a compiler
+signature authorization supports ML-DSA44/65/87 and Pure SLH-DSA SHAKE128s/192s/256s. The native monetary route also verifies shielded Halo2 proofs; arbitrary
+application-defined signature or ZK verifiers are not currently supplied. Other source languages need a compiler
 that targets supported XPVM bytecode; arbitrary native, WASM, EVM or Cairo
 binaries are not accepted. Adding native primitives or changing consensus
 semantics requires updating nodes; deploying new supported bytecode does not.

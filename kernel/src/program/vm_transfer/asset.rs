@@ -105,11 +105,11 @@ pub(super) fn settle(
             total = total
                 .checked_add(value.amount)
                 .ok_or(StateError::AmountOverflow)?;
-            if total >= Unit::from_units(request.amount as u128) {
+            if total >= Unit::from_units(request.amount) {
                 break;
             }
         }
-        let amount = Unit::from_units(request.amount as u128);
+        let amount = Unit::from_units(request.amount);
         let change = total
             .checked_sub(amount)
             .ok_or(StateError::InvalidTransition)?;

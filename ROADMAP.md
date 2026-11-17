@@ -9,9 +9,13 @@ authenticated caller context, key/value storage, conditional control flow, and
 synchronous calls between programs. CLI workflows include signed calldata,
 deposits, quotes, offline output and submission. Public program state reads are
 available over RPC.
-Chain-spec version 8 fixtures are reconciled, including replay and rollback tests.
+Chain-spec version 7 commits the reset shielded protocol and circuit identity.
 Compiled XPQ/asset applications remain in extension; new application logic is
 deployed as bytecode rather than adding a native application to the node.
+
+Shielded v1 now includes asset-bound proofs, per-asset commitment/nullifier state,
+atomic XPQ fee proofs, wallet scanning/checkpoints and CLI commands. Current
+implementation and validation are documented in [Shielded](docs/SHIELDED.md).
 
 | Work | Status | Acceptance criteria |
 | --- | --- | --- |

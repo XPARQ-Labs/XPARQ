@@ -5,7 +5,7 @@ use super::execution::BlockTransitionPoint;
 use crate::ledger::utxo::ExecutionContext;
 use crate::{ledger::CoinUtxo, monetary::coin::CoinShare, program::CoinTransition};
 use borsh::BorshDeserialize;
-use crypto::canonical_bytes;
+use crypto::{ProgramId, canonical_bytes};
 
 use super::*;
 
@@ -21,6 +21,146 @@ use crate::{
 
 fn ledger_bytes(ledger: &Ledger) -> Vec<u8> {
     borsh::to_vec(ledger).expect("ledger must serialize canonically")
+}
+
+fn shielded_fixture(
+    asset: crate::monetary::asset::AssetContract,
+    marker: u8,
+    transparent_delta: i128,
+) -> crate::shielded::ShieldedTransaction {
+    crate::shielded::ShieldedTransaction {
+        format_version: crate::shielded::SHIELDED_TRANSACTION_VERSION,
+        asset,
+        transparent_inputs: Vec::new(),
+        transparent_output: None,
+        actor: ProgramId([marker; crypto::PROGRAM_ID_SIZE]),
+        anchor: crypto::Hash([0; crypto::HASH_SIZE]),
+        nullifiers: vec![crate::shielded::Nullifier::from_hash(crypto::Hash(
+            [marker; 32],
+        ))],
+        outputs: vec![crate::shielded::NoteCommitment::from_hash(crypto::Hash(
+            [marker.wrapping_add(1); 32],
+        ))],
+        encrypted_outputs: Vec::new(),
+        action_commitments: Vec::new(),
+        cv_net_total: [0; 32],
+        transparent_delta,
+        xpq_fee_payment: None,
+        proof: Vec::new(),
+    }
+}
+
+#[test]
+fn shielded_state_root_accounts_for_every_serialized_component_and_roundtrips() {
+    let asset = crate::monetary::asset::AssetContract::from_bytes([7; 32]);
+    let mut native = LedgerState::default();
+    native
+        .shielded
+        .apply_verified(&shielded_fixture(
+            crate::shielded::XPQ_SHIELDED_ASSET,
+            1,
+            10,
+        ))
+        .unwrap();
+    let native_root = native.state_root().unwrap();
+    let native_bytes = borsh::to_vec(&native).unwrap();
+    let native_restored = LedgerState::try_from_slice(&native_bytes).unwrap();
+    assert_eq!(native_restored.state_root().unwrap(), native_root);
+
+    let mut per_asset = LedgerState::default();
+    per_asset
+        .shielded_assets
+        .entry(asset)
+        .or_default()
+        .apply_verified(&shielded_fixture(asset, 2, 10))
+        .unwrap();
+    let asset_root = per_asset.state_root().unwrap();
+    let asset_bytes = borsh::to_vec(&per_asset).unwrap();
+    let asset_restored = LedgerState::try_from_slice(&asset_bytes).unwrap();
+    assert_eq!(asset_restored.state_root().unwrap(), asset_root);
+    assert_ne!(asset_root, native_root);
+}
+
+#[test]
+fn shielded_growth_quote_uses_current_pool_balance_without_mutating_it() {
+    let asset = crate::monetary::asset::AssetContract::from_bytes([8; 32]);
+    let mut pool = crate::shielded::ShieldedPoolState::default();
+    let empty = pool.clone();
+    assert!(
+        pool.apply_verified(&shielded_fixture(asset, 5, -1))
+            .is_err()
+    );
+    assert_eq!(pool, empty);
+    pool.apply_verified(&shielded_fixture(asset, 3, 100))
+        .unwrap();
+    let before = pool.clone();
+    let spend = shielded_fixture(asset, 4, -40);
+    let quoted = pool.canonical_state_growth_weight(&spend).unwrap();
+    let mut preview = pool.clone();
+    preview.apply_verified(&spend).unwrap();
+    let before_len = crypto::canonical_length(&pool).unwrap();
+    let after_len = crypto::canonical_length(&preview).unwrap();
+    assert_eq!(quoted, after_len - before_len);
+    assert_eq!(pool, before);
+    assert_eq!(preview.pool_balance().as_zeno(), 60);
+}
+
+#[test]
+#[cfg(feature = "shielded")]
+fn shielded_asset_rollback_does_not_reuse_a_combined_supply_cache() {
+    use crate::{
+        common::Owner,
+        ledger::StateRollbackJournal,
+        monetary::asset::Unit,
+        program::system::asset_program::type_::{AssetCall, Register},
+    };
+    let mut state = LedgerState::default();
+    let owner = Owner::Program(ProgramId([23; 32]));
+    state
+        .extensions
+        .assets
+        .apply(
+            &AssetCall::Register(Register {
+                name: "SHIELDED ROLLBACK".into(),
+                max_supply: Unit::from_units(100),
+                initial_mint: Unit::from_units(100),
+                mint_authority: owner,
+                nonce: 1,
+            }),
+            ExecutionContext {
+                actor: owner,
+                commitment: [24; 32],
+            },
+        )
+        .unwrap();
+    let asset = *state.extensions.assets.records().keys().next().unwrap();
+    let shares: Vec<_> = state.extensions.assets.shares().keys().copied().collect();
+    state.validate_supply_invariants().unwrap();
+    let before = state.clone();
+    let transaction = shielded_fixture(asset, 25, 100);
+    let pool = state.shielded_assets.entry(asset).or_default();
+    let shielded = pool.apply_verified(&transaction).unwrap();
+    let asset_shares = state
+        .extensions
+        .assets
+        .settle_shielded(asset, &shares, None, owner, [26; 32])
+        .unwrap();
+    state.validate_supply_invariants().unwrap();
+    state.audit_supply_invariants().unwrap();
+    state
+        .rollback_state(StateRollbackJournal {
+            coin: None,
+            program: None,
+            extension: None,
+            shielded: None,
+            shielded_asset: Some((asset, shielded)),
+            shielded_asset_shares: Some(asset_shares),
+        })
+        .unwrap();
+    assert!(state.shielded_assets.is_empty());
+    state.validate_supply_invariants().unwrap();
+    assert_eq!(state, before);
+    assert_eq!(state.state_root().unwrap(), before.state_root().unwrap());
 }
 
 #[test]
@@ -63,7 +203,7 @@ fn signed_deploy_commits_registry_and_rolls_back_atomically() {
         deploy: deploy.clone(),
         payment: draft_payment,
         authorization: AccountAuthorization {
-            salt: [0; 32],
+            salt: [0; 16],
             public_key: seed.public_key(),
             signature: seed.sign(b"deploy-size-fixture"),
         },
@@ -809,7 +949,7 @@ fn program_block_snapshot_replay_and_reorg_restore_exact_state() {
             payment,
 
             authorization: AccountAuthorization {
-                salt: [0; 32],
+                salt: [0; 16],
                 public_key: seed.public_key(),
 
                 signature: seed.sign(commitment.as_bytes()),
@@ -1072,7 +1212,7 @@ fn active_program_lifecycle_replays_and_rolls_back_every_opcode() {
                 payment,
 
                 authorization: AccountAuthorization {
-                    salt: [0; 32],
+                    salt: [0; 16],
                     public_key: seed.public_key(),
 
                     signature: seed.sign(commitment.as_bytes()),

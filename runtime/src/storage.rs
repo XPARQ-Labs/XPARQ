@@ -19,14 +19,6 @@ const DATABASE_FILE: &str = "xparq.redb";
 // Tagged CoinOutput recipients require a fresh database; old bytes are incompatible.
 const SCHEMA_VERSION: u32 = 1;
 
-// Chain-spec identity immediately before FOTE was added. This database can be
-// adopted without rewriting canonical blocks while its tip is still before
-// FOTE activation, because every block in that prefix keeps the old rules.
-const PRE_FOTE_CHAIN_SPEC_HASH: [u8; 32] = [
-    0xd6, 0xcb, 0x5d, 0xb9, 0xc4, 0xaf, 0x14, 0x3f, 0x21, 0x7b, 0x53, 0xbf, 0xdf, 0xba, 0xe0, 0x30,
-    0x1f, 0xf1, 0x64, 0x7b, 0x12, 0x7a, 0xe1, 0xee, 0xb6, 0x9c, 0x91, 0x71, 0xcf, 0x66, 0x07, 0xbc,
-];
-
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("metadata");
 const BLOCKS: TableDefinition<u64, &[u8]> = TableDefinition::new("canonical_blocks");
 const MEMPOOL: TableDefinition<u64, &[u8]> = TableDefinition::new("mempool");
@@ -541,7 +533,7 @@ mod coin_origin_tests {
             call,
             payment: spend.clone(),
             authorization: AccountAuthorization {
-                salt: [0; 32],
+                salt: [0; 16],
                 public_key: seed.public_key(),
                 signature: seed.sign(commitment.as_bytes()),
             },
@@ -608,7 +600,7 @@ mod coin_origin_tests {
             },
             payment,
             authorization: AccountAuthorization {
-                salt: [0; 32],
+                salt: [0; 16],
                 public_key: seed.public_key(),
                 signature: seed.sign(&[0; kernel::crypto::HASH_SIZE]),
             },
@@ -904,21 +896,37 @@ fn initialize(database: &Database) -> Result<(), String> {
     let transaction = database
         .begin_write()
         .map_err(|error| format!("begin redb schema transaction: {error}"))?;
-
-    let stored_tip_height = {
-        let blocks = transaction
-            .open_table(BLOCKS)
-            .map_err(|error| format!("open blocks table: {error}"))?;
-        blocks
-            .last()
-            .map_err(|error| format!("read canonical block tip: {error}"))?
-            .map(|(height, _)| height.value())
-    };
+    // All identity fields are committed together on first initialization. Any
+    // preexisting table therefore requires a complete identity, even if there
+    // are no canonical blocks yet. Missing metadata must not relabel old data.
+    let is_new_database = transaction
+        .list_tables()
+        .map_err(|error| format!("list redb tables: {error}"))?
+        .next()
+        .is_none()
+        && transaction
+            .list_multimap_tables()
+            .map_err(|error| format!("list redb multimap tables: {error}"))?
+            .next()
+            .is_none();
 
     {
         let mut metadata = transaction
             .open_table(META)
             .map_err(|error| format!("open metadata table: {error}"))?;
+        if !is_new_database {
+            for key in ["schema_version", "genesis_hash", "chain_spec_hash"] {
+                if metadata
+                    .get(key)
+                    .map_err(|error| format!("read stored database identity: {error}"))?
+                    .is_none()
+                {
+                    return Err(format!(
+                        "redb database identity is incomplete (missing {key}); use a fresh data directory for the reset chain"
+                    ));
+                }
+            }
+        }
 
         let stored_version = metadata
             .get("schema_version")
@@ -975,39 +983,10 @@ fn initialize(database: &Database) -> Result<(), String> {
 
         match stored_chain_spec {
             Some(hash) if hash.as_slice() != expected_chain_spec => {
-                let previous_asset_vm_spec =
-                    kernel::genesis::pre_asset_multioutput_chain_spec_hash()
-                        .map_err(|error| {
-                            format!("calculate previous chain specification: {error}")
-                        })?
-                        .0;
-                let is_known_previous_asset_vm_spec = hash.as_slice() == previous_asset_vm_spec;
-                let is_known_pre_fote_spec = hash.as_slice() == PRE_FOTE_CHAIN_SPEC_HASH;
-                let chain_is_pre_fote = stored_tip_height.map_or(true, |height| {
-                    height < kernel::consensus::FOTE_ACTIVATION_HEIGHT
-                });
-
-                // This predecessor only differs by adding opcode 0x4c. Blocks
-                // under the old validator could not deploy it, so their
-                // transitions remain valid and are replayed under current rules.
-                if is_known_previous_asset_vm_spec || (is_known_pre_fote_spec && chain_is_pre_fote)
-                {
-                    metadata
-                        .insert("chain_spec_hash", expected_chain_spec.as_slice())
-                        .map_err(|error| format!("migrate stored chain specification: {error}"))?;
-                    let migration = if is_known_previous_asset_vm_spec {
-                        "previous XPVM asset-transfer database"
-                    } else {
-                        "pre-FOTE database"
-                    };
-                    eprintln!(
-                        "storage: adopted {migration} at tip {}; canonical blocks were preserved; old snapshots may require a full replay",
-                        stored_tip_height
-                            .map_or_else(|| "empty".to_string(), |height| height.to_string())
-                    );
-                } else {
-                    return Err("redb chain specification does not match this node".into());
-                }
+                // Shielded state, asset units and authorization encoding belong
+                // to a reset chain. Historical database identities cannot be
+                // adopted by changing metadata while retaining incompatible bytes.
+                return Err("redb chain specification does not match this node; use a fresh data directory for the reset chain".into());
             }
 
             Some(_) => {}
@@ -1058,6 +1037,216 @@ fn initialize(database: &Database) -> Result<(), String> {
     transaction
         .commit()
         .map_err(|error| format!("commit redb schema: {error}"))
+}
+
+#[cfg(test)]
+mod reset_identity_tests {
+    use super::*;
+
+    fn fixture(label: &str) -> (PathBuf, Database) {
+        let directory = std::env::temp_dir().join(format!(
+            "xparq-reset-identity-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&directory).unwrap();
+        let database = Database::create(directory.join(DATABASE_FILE)).unwrap();
+        (directory, database)
+    }
+
+    fn metadata_entries(database: &Database) -> Vec<(String, Vec<u8>)> {
+        database
+            .begin_read()
+            .unwrap()
+            .open_table(META)
+            .unwrap()
+            .iter()
+            .unwrap()
+            .map(|entry| {
+                let (key, value) = entry.unwrap();
+                (key.value().to_string(), value.value().to_vec())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn reset_chain_rejects_incomplete_identity_without_changing_stored_data() {
+        let missing_keys: &[&[&str]] = &[
+            &["schema_version"],
+            &["genesis_hash"],
+            &["chain_spec_hash"],
+            &["schema_version", "genesis_hash", "chain_spec_hash"],
+        ];
+        for missing in missing_keys {
+            for with_blocks in [false, true] {
+                let (directory, database) = fixture("incomplete");
+                initialize(&database).unwrap();
+                let transaction = database.begin_write().unwrap();
+                {
+                    let mut metadata = transaction.open_table(META).unwrap();
+                    for key in *missing {
+                        metadata.remove(*key).unwrap();
+                    }
+                    if with_blocks {
+                        transaction
+                            .open_table(BLOCKS)
+                            .unwrap()
+                            .insert(0, b"historical block bytes".as_slice())
+                            .unwrap();
+                    }
+                }
+                transaction.commit().unwrap();
+                let before = metadata_entries(&database);
+                let error = initialize(&database).unwrap_err();
+                assert!(error.contains("database identity is incomplete"), "{error}");
+                assert!(error.contains("fresh data directory"), "{error}");
+                assert_eq!(metadata_entries(&database), before);
+                {
+                    let transaction = database.begin_read().unwrap();
+                    let blocks = transaction.open_table(BLOCKS).unwrap();
+                    assert_eq!(blocks.len().unwrap(), u64::from(with_blocks));
+                    if with_blocks {
+                        assert_eq!(
+                            blocks.get(0).unwrap().unwrap().value(),
+                            b"historical block bytes"
+                        );
+                    }
+                }
+                drop(database);
+                fs::remove_dir_all(directory).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn reset_chain_rejects_metadata_free_tables_without_creating_identity() {
+        const LEGACY_MULTIMAP: redb::MultimapTableDefinition<u64, u64> =
+            redb::MultimapTableDefinition::new("legacy_data");
+        for multimap_only in [false, true] {
+            let (directory, database) = fixture("metadata-free");
+            let transaction = database.begin_write().unwrap();
+            if multimap_only {
+                transaction
+                    .open_multimap_table(LEGACY_MULTIMAP)
+                    .unwrap()
+                    .insert(7, 9)
+                    .unwrap();
+            } else {
+                transaction
+                    .open_table(BLOCKS)
+                    .unwrap()
+                    .insert(0, b"historical block bytes".as_slice())
+                    .unwrap();
+            }
+            transaction.commit().unwrap();
+            assert!(
+                initialize(&database)
+                    .unwrap_err()
+                    .contains("database identity is incomplete")
+            );
+            {
+                let transaction = database.begin_read().unwrap();
+                assert!(matches!(
+                    transaction.open_table(META),
+                    Err(redb::TableError::TableDoesNotExist(_))
+                ));
+                if multimap_only {
+                    let legacy = transaction.open_multimap_table(LEGACY_MULTIMAP).unwrap();
+                    assert_eq!(legacy.len().unwrap(), 1);
+                    assert_eq!(legacy.get(7).unwrap().next().unwrap().unwrap().value(), 9);
+                } else {
+                    let blocks = transaction.open_table(BLOCKS).unwrap();
+                    assert_eq!(blocks.len().unwrap(), 1);
+                    assert_eq!(
+                        blocks.get(0).unwrap().unwrap().value(),
+                        b"historical block bytes"
+                    );
+                }
+            }
+            drop(database);
+            fs::remove_dir_all(directory).unwrap();
+        }
+    }
+
+    #[test]
+    fn fresh_database_identity_allows_reopen_and_additive_table_upgrade() {
+        let (directory, database) = fixture("fresh");
+        initialize(&database).unwrap();
+        let identity = metadata_entries(&database);
+        assert_eq!(identity.len(), 3);
+        initialize(&database).unwrap();
+        assert_eq!(metadata_entries(&database), identity);
+        let transaction = database.begin_write().unwrap();
+        assert!(transaction.delete_table(SNAPSHOT_CHECKPOINTS).unwrap());
+        assert!(transaction.delete_table(COIN_ORIGIN_INDEX).unwrap());
+        transaction.commit().unwrap();
+        initialize(&database).unwrap();
+        assert_eq!(metadata_entries(&database), identity);
+        {
+            let transaction = database.begin_read().unwrap();
+            assert!(transaction.open_table(SNAPSHOT_CHECKPOINTS).is_ok());
+            assert!(transaction.open_table(COIN_ORIGIN_INDEX).is_ok());
+        }
+        drop(database);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn reset_chain_rejects_historical_identities_without_relabeling_database() {
+        let (directory, database) = fixture("historical");
+        initialize(&database).unwrap();
+        let current = kernel::genesis::chain_spec_hash().unwrap().0;
+        let historical = [
+            // Frozen pre-FOTE chain identity.
+            [
+                0xd6, 0xcb, 0x5d, 0xb9, 0xc4, 0xaf, 0x14, 0x3f, 0x21, 0x7b, 0x53, 0xbf, 0xdf, 0xba,
+                0xe0, 0x30, 0x1f, 0xf1, 0x64, 0x7b, 0x12, 0x7a, 0xe1, 0xee, 0xb6, 0x9c, 0x91, 0x71,
+                0xcf, 0x66, 0x07, 0xbc,
+            ],
+            // Frozen chain-spec 3, before the reset asset and authorization formats.
+            [
+                203, 193, 228, 144, 2, 158, 228, 24, 200, 226, 179, 215, 223, 115, 34, 235, 116,
+                132, 111, 70, 46, 84, 192, 97, 45, 71, 99, 127, 35, 249, 239, 134,
+            ],
+            [0xff; 32],
+        ];
+        for identity in historical {
+            assert_ne!(identity, current);
+            let transaction = database.begin_write().unwrap();
+            {
+                let mut metadata = transaction.open_table(META).unwrap();
+                metadata
+                    .insert("chain_spec_hash", identity.as_slice())
+                    .unwrap();
+            }
+            transaction.commit().unwrap();
+            assert!(
+                initialize(&database)
+                    .unwrap_err()
+                    .contains("fresh data directory")
+            );
+            let transaction = database.begin_read().unwrap();
+            let metadata = transaction.open_table(META).unwrap();
+            assert_eq!(
+                metadata.get("chain_spec_hash").unwrap().unwrap().value(),
+                identity
+            );
+        }
+        let transaction = database.begin_write().unwrap();
+        {
+            let mut metadata = transaction.open_table(META).unwrap();
+            metadata
+                .insert("chain_spec_hash", current.as_slice())
+                .unwrap();
+        }
+        transaction.commit().unwrap();
+        initialize(&database).unwrap();
+        drop(database);
+        fs::remove_dir_all(directory).unwrap();
+    }
 }
 
 pub fn has_blocks(directory: &Path) -> Result<bool, String> {

@@ -10,6 +10,7 @@ pub fn execute_transfer<H: CoinHost + ?Sized>(
     outputs: &[(Owner, u64)],
     miner: crypto::ProgramId,
     miner_fee: u64,
+    shielded_delta: i64,
 ) -> Result<(), TransferError<H::Error>> {
     let mut input_total = 0u64;
     for id in inputs {
@@ -21,9 +22,19 @@ pub fn execute_transfer<H: CoinHost + ?Sized>(
         sum.checked_add(*amount)
             .ok_or(TransferError::AmountOverflow)
     })?;
+    let (unshielded, shielded) = if shielded_delta < 0 {
+        (shielded_delta.unsigned_abs(), 0)
+    } else {
+        (
+            0,
+            u64::try_from(shielded_delta).map_err(|_| TransferError::AmountOverflow)?,
+        )
+    };
     let burn = input_total
-        .checked_sub(output_total)
+        .checked_add(unshielded)
+        .and_then(|amount| amount.checked_sub(output_total))
         .and_then(|remaining| remaining.checked_sub(miner_fee))
+        .and_then(|remaining| remaining.checked_sub(shielded))
         .ok_or(TransferError::InvalidBalance)?;
     for id in inputs {
         host.consume(*id).map_err(TransferError::Host)?;
@@ -56,7 +67,19 @@ impl ApplicationExecutor for TestApplications {
         miner: ProgramId,
         fee: u64,
     ) -> Result<(), TransferError<StateError>> {
-        execute_transfer(host, inputs, outputs, miner, fee)
+        execute_transfer(host, inputs, outputs, miner, fee, 0)
+    }
+
+    fn execute_coin_with_shielded_delta(
+        &self,
+        host: &mut dyn CoinHost<Error = StateError>,
+        inputs: &[CoinShare],
+        outputs: &[(crate::common::Owner, u64)],
+        miner: ProgramId,
+        fee: u64,
+        shielded_delta: i64,
+    ) -> Result<(), TransferError<StateError>> {
+        execute_transfer(host, inputs, outputs, miner, fee, shielded_delta)
     }
     fn execute_asset(&self, call: &AssetCall, host: &mut dyn AssetHost) -> Result<(), AssetError> {
         match call {

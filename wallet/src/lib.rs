@@ -9,7 +9,12 @@ use serde::{Deserialize, Serialize};
 
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
+#[cfg(feature = "shielded")]
+pub use kernel::shielded::wallet::{ShieldedAccount, ShieldedNoteStore, WalletError, WalletNote};
+
 pub const WALLET_FILE_VERSION: u32 = 2;
+/// Binary wallet container marker. The following bytes are canonical Borsh.
+const WALLET_DAT_MAGIC: &[u8; 8] = b"XPQWAL01";
 pub const MAX_WALLET_ACCOUNTS: usize = 256;
 
 pub const BIP39_MNEMONIC_DEFAULT_WORDS: usize = 12;
@@ -29,6 +34,9 @@ pub struct AccountWallet {
     pub account_salt: kernel::crypto::AccountSalt,
     pub account_salts: Vec<kernel::crypto::AccountSalt>,
 
+    /// First receiving address shown when this wallet is created.
+    pub shielded_address: Option<kernel::crypto::ShieldedAddress>,
+
     signing_seed: SigningSeed,
 }
 
@@ -38,7 +46,9 @@ impl Drop for AccountWallet {
     }
 }
 
-#[derive(Deserialize, Serialize, Zeroize, ZeroizeOnDrop)]
+#[derive(
+    Deserialize, Serialize, borsh::BorshSerialize, borsh::BorshDeserialize, Zeroize, ZeroizeOnDrop,
+)]
 #[serde(deny_unknown_fields)]
 
 struct WalletFile {
@@ -57,6 +67,9 @@ struct WalletFile {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     private_key: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shielded_address: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -67,13 +80,27 @@ struct WalletHeader {
 }
 
 pub fn wallet_program_id_from_file_bytes(bytes: &[u8]) -> Result<ProgramId, String> {
-    let header: WalletHeader = serde_json::from_slice(bytes)
-        .map_err(|error| format!("failed to parse wallet: {error}"))?;
-
-    if header.version != WALLET_FILE_VERSION {
-        return Err("unsupported wallet file version; restore with the new account salt".into());
-    }
-    program_id_from_string(&header.program_id)
+    let payload = wallet_payload(bytes)?;
+    let program_id = if bytes.starts_with(WALLET_DAT_MAGIC) {
+        let wallet_file: WalletFile = borsh::from_slice(payload)
+            .map_err(|error| format!("failed to parse wallet.dat: {error}"))?;
+        if wallet_file.version != WALLET_FILE_VERSION {
+            return Err(
+                "unsupported wallet file version; restore with the new account salt".into(),
+            );
+        }
+        wallet_file.program_id.clone()
+    } else {
+        let header: WalletHeader = serde_json::from_slice(payload)
+            .map_err(|error| format!("failed to parse wallet: {error}"))?;
+        if header.version != WALLET_FILE_VERSION {
+            return Err(
+                "unsupported wallet file version; restore with the new account salt".into(),
+            );
+        }
+        header.program_id
+    };
+    program_id_from_string(&program_id)
         .map_err(|error| format!("invalid wallet program_id: {error}"))
 }
 
@@ -86,6 +113,10 @@ pub fn account_wallet_file_bytes(wallet: &AccountWallet) -> Result<Zeroizing<Vec
     decode_bip39_mnemonic(mnemonic)?;
 
     wallet.validate_account_metadata()?;
+    #[cfg(feature = "shielded")]
+    if let Some(address) = wallet.shielded_address {
+        wallet.validate_shielded_address(&address)?;
+    }
     let wallet_file = WalletFile {
         version: WALLET_FILE_VERSION,
         account_salt: hex::encode(wallet.account_salt),
@@ -103,16 +134,27 @@ pub fn account_wallet_file_bytes(wallet: &AccountWallet) -> Result<Zeroizing<Vec
 
             hex::encode(&seed[..])
         }),
+        shielded_address: wallet.shielded_address.map(|address| address.to_string()),
     };
 
-    serde_json::to_vec_pretty(&wallet_file)
+    let payload = borsh::to_vec(&wallet_file)
         .map(Zeroizing::new)
-        .map_err(|error| format!("failed to encode wallet file: {error}"))
+        .map_err(|error| format!("failed to encode wallet file: {error}"))?;
+    let mut bytes = Zeroizing::new(Vec::with_capacity(WALLET_DAT_MAGIC.len() + payload.len()));
+    bytes.extend_from_slice(WALLET_DAT_MAGIC);
+    bytes.extend_from_slice(&payload);
+    Ok(bytes)
 }
 
 pub fn account_wallet_from_file_bytes(bytes: &[u8]) -> Result<AccountWallet, String> {
-    let wallet_file: WalletFile = serde_json::from_slice(bytes)
-        .map_err(|error| format!("failed to parse wallet: {error}"))?;
+    let payload = wallet_payload(bytes)?;
+    let wallet_file: WalletFile = if bytes.starts_with(WALLET_DAT_MAGIC) {
+        borsh::from_slice(payload)
+            .map_err(|error| format!("failed to parse wallet.dat: {error}"))?
+    } else {
+        serde_json::from_slice(payload)
+            .map_err(|error| format!("failed to parse wallet: {error}"))?
+    };
 
     if wallet_file.version != WALLET_FILE_VERSION {
         return Err("unsupported wallet file version".into());
@@ -130,7 +172,18 @@ pub fn account_wallet_from_file_bytes(bytes: &[u8]) -> Result<AccountWallet, Str
         .parse::<Signature>()
         .map_err(str::to_string)?;
 
+    let stored_shielded_address = wallet_file
+        .shielded_address
+        .as_deref()
+        .map(str::parse::<kernel::crypto::ShieldedAddress>)
+        .transpose()
+        .map_err(|error| format!("invalid shielded address in wallet: {error}"))?;
     let mut wallet = account_wallet_from_bip39_mnemonic(&wallet_file.mnemonic, account)?;
+    #[cfg(feature = "shielded")]
+    if let Some(address) = stored_shielded_address {
+        wallet.validate_shielded_address(&address)?;
+    }
+    wallet.shielded_address = stored_shielded_address;
 
     wallet.account_salts = salts;
     wallet.account_salt = salt;
@@ -172,106 +225,33 @@ pub fn account_wallet_from_file_bytes(bytes: &[u8]) -> Result<AccountWallet, Str
     Ok(wallet)
 }
 
-/// Load only key material from an older wallet with a full-width salt. The
-/// selected legacy salt remains a one-off transfer input and is not installed
-/// as an account in the returned wallet.
-pub fn account_wallet_for_legacy_transfer_from_file_bytes(
-    bytes: &[u8],
-    transfer_salt: &kernel::crypto::AuthorizationSalt,
-) -> Result<AccountWallet, String> {
-    let wallet_file: WalletFile = serde_json::from_slice(bytes)
-        .map_err(|error| format!("failed to parse wallet: {error}"))?;
-    if wallet_file.version != WALLET_FILE_VERSION {
-        return Err("unsupported wallet file version".into());
-    }
-
-    let active_salt = wallet_salt_bytes_from_string(&wallet_file.account_salt)?;
-    let listed_salts = wallet_file
-        .account_salts
-        .iter()
-        .map(|salt| wallet_salt_bytes_from_string(salt))
-        .collect::<Result<Vec<_>, _>>()?;
-    let unique_salts = listed_salts
-        .iter()
-        .collect::<std::collections::BTreeSet<_>>();
-    if listed_salts.is_empty()
-        || listed_salts.len() > MAX_WALLET_ACCOUNTS
-        || unique_salts.len() != listed_salts.len()
-        || !listed_salts.contains(&active_salt)
-        || !listed_salts
-            .iter()
-            .any(|salt| salt.as_slice() == &transfer_salt[..])
-    {
-        return Err("legacy transfer salt is not recorded in the wallet".into());
-    }
-
-    let account = wallet_file
-        .signature_account
-        .as_deref()
-        .ok_or("wallet file does not contain a signature account")?
-        .parse::<Signature>()
-        .map_err(str::to_string)?;
-    let mut wallet = account_wallet_from_bip39_mnemonic(&wallet_file.mnemonic, account)?;
-    let expected_active_id = match active_salt.len() {
-        kernel::crypto::ACCOUNT_SALT_SIZE => {
-            let salt: kernel::crypto::AccountSalt = active_salt
-                .as_slice()
-                .try_into()
-                .map_err(|_| "invalid active account salt")?;
-            kernel::crypto::program_id_from_public_key_with_salt(&wallet.public_key, &salt)
-        }
-        kernel::crypto::AUTHORIZATION_SALT_SIZE => {
-            let salt: kernel::crypto::AuthorizationSalt = active_salt
-                .as_slice()
-                .try_into()
-                .map_err(|_| "invalid active account salt")?;
-            kernel::crypto::program_id_from_public_key_with_authorization_salt(
-                &wallet.public_key,
-                &salt,
-            )
-        }
-        _ => return Err("invalid active account salt length".into()),
-    }
-    .map_err(|error| error.to_string())?;
-    let stored_program_id = program_id_from_string(&wallet_file.program_id)
-        .map_err(|error| format!("invalid wallet program_id: {error}"))?;
-    if expected_active_id != stored_program_id {
-        return Err("wallet program-id does not match its mnemonic and active salt".into());
-    }
-    if let Some(public_key) = wallet_file.public_key.as_deref()
-        && public_key != hex::encode(&wallet.public_key.bytes)
-    {
-        return Err("wallet public key does not match its mnemonic and signature account".into());
-    }
-    if let Some(private_key) = wallet_file.private_key.as_deref() {
-        let seed = wallet.signing_seed.dangerous_export_seed();
-        let expected_private_key = Zeroizing::new(hex::encode(&seed[..]));
-        if private_key != expected_private_key.as_str() {
-            return Err(
-                "wallet private key does not match its mnemonic and signature account".into(),
-            );
-        }
-    }
-    wallet.mnemonic = Some(wallet_file.mnemonic.clone());
-    Ok(wallet)
-}
-
-fn wallet_salt_bytes_from_string(value: &str) -> Result<Vec<u8>, String> {
-    if !matches!(value.len(), 32 | 64) {
-        return Err("wallet account salts must contain 32 or 64 hexadecimal characters".into());
-    }
-    hex::decode(value).map_err(|_| "invalid hexadecimal account salt".to_string())
-}
-
 pub fn wallet_file_signature_account(bytes: &[u8]) -> Result<Option<Signature>, String> {
-    let wallet_file: WalletFile = serde_json::from_slice(bytes)
-        .map_err(|error| format!("failed to parse wallet: {error}"))?;
+    let payload = wallet_payload(bytes)?;
+    let wallet_file: WalletFile = if bytes.starts_with(WALLET_DAT_MAGIC) {
+        borsh::from_slice(payload)
+            .map_err(|error| format!("failed to parse wallet.dat: {error}"))?
+    } else {
+        serde_json::from_slice(payload)
+            .map_err(|error| format!("failed to parse wallet: {error}"))?
+    };
 
     wallet_file
         .signature_account
         .as_deref()
         .map(|account| account.parse::<Signature>().map_err(str::to_string))
         .transpose()
+}
+
+fn wallet_payload(bytes: &[u8]) -> Result<&[u8], String> {
+    if let Some(payload) = bytes.strip_prefix(WALLET_DAT_MAGIC) {
+        if payload.is_empty() {
+            return Err("wallet.dat payload is empty".into());
+        }
+        Ok(payload)
+    } else {
+        // Continue accepting version 2 JSON wallet files during migration.
+        Ok(bytes)
+    }
 }
 
 pub fn generate_bip39_mnemonic(words: usize) -> Result<Zeroizing<String>, String> {
@@ -320,6 +300,7 @@ pub fn account_wallet_from_bip39_mnemonic(
         public_key,
         account_salt: kernel::crypto::DEFAULT_ACCOUNT_SALT,
         account_salts: vec![kernel::crypto::DEFAULT_ACCOUNT_SALT],
+        shielded_address: None,
         signing_seed,
     })
 }
@@ -370,19 +351,202 @@ pub fn account_salt_from_string(value: &str) -> Result<kernel::crypto::AccountSa
     Ok(salt)
 }
 
-pub fn transfer_salt32_from_string(
-    value: &str,
-) -> Result<kernel::crypto::AuthorizationSalt, String> {
-    if value.len() != 64 {
-        return Err("transfer salt must be 64 hexadecimal characters".into());
-    }
-    let mut salt = [0; kernel::crypto::AUTHORIZATION_SALT_SIZE];
-    hex::decode_to_slice(value, &mut salt)
-        .map_err(|_| "invalid hexadecimal transfer salt".to_string())?;
-    Ok(salt)
-}
-
 impl AccountWallet {
+    /// Derive a wallet-specific key for authenticating private scanner metadata.
+    #[cfg(feature = "shielded")]
+    pub fn shielded_cache_key(&self) -> Zeroizing<[u8; 32]> {
+        let seed = self.signing_seed.dangerous_export_seed();
+        tagged_wallet_hash(b"xparq:shielded-cache:v1", &seed[..])
+    }
+
+    /// Derive this signature account's deterministic shielded account.
+    #[cfg(feature = "shielded")]
+    pub fn shielded_account(&self) -> kernel::shielded::wallet::ShieldedAccount {
+        let seed = self.signing_seed.dangerous_export_seed();
+        kernel::shielded::wallet::ShieldedAccount::from_seed(&seed)
+    }
+
+    /// Create a receiver address using operating-system randomness.
+    #[cfg(feature = "shielded")]
+    pub fn shielded_address(&self) -> Result<kernel::crypto::ShieldedAddress, String> {
+        if let Some(address) = self.shielded_address {
+            self.validate_shielded_address(&address)?;
+            return Ok(address);
+        }
+        let account = self.shielded_account();
+        let mut rng = rand_core_halo2::OsRng;
+        account.address(&mut rng).map_err(|error| error.to_string())
+    }
+
+    /// Generate and store the wallet's first shielded receiving address.
+    #[cfg(feature = "shielded")]
+    pub fn initialize_shielded_address(
+        &mut self,
+    ) -> Result<kernel::crypto::ShieldedAddress, String> {
+        if let Some(address) = self.shielded_address {
+            self.validate_shielded_address(&address)?;
+            return Ok(address);
+        }
+        let account = self.shielded_account();
+        let mut rng = rand_core_halo2::OsRng;
+        let address = account
+            .address(&mut rng)
+            .map_err(|error| error.to_string())?;
+        self.shielded_address = Some(address);
+        Ok(address)
+    }
+
+    #[cfg(feature = "shielded")]
+    fn validate_shielded_address(
+        &self,
+        address: &kernel::crypto::ShieldedAddress,
+    ) -> Result<(), String> {
+        if !self
+            .shielded_account()
+            .owns_address(address)
+            .unwrap_or(false)
+        {
+            return Err(
+                "wallet shielded address does not match its mnemonic and signature account".into(),
+            );
+        }
+        Ok(())
+    }
+
+    /// Build and sign a native XPQ shielded ProgramCall. Transparent XPQ
+    /// inputs fund Shield deposits, transparent XPQ outputs receive Unshield
+    /// withdrawals, and private transfers fund fees from shielded notes.
+    #[cfg(feature = "shielded")]
+    pub fn build_shielded_invocation(
+        &self,
+        asset: kernel::monetary::asset::AssetContract,
+        anchor: pasta_curves::pallas::Base,
+        transparent_delta: i128,
+        available: &[kernel::shielded::wallet::WalletNote],
+        spent: &[kernel::shielded::Nullifier],
+        outputs: &[(kernel::crypto::ShieldedAddress, u64, Vec<u8>)],
+        pool_state: &kernel::shielded::ShieldedPoolState,
+        proving_key: &kernel::shielded::circuit::ProvingKey,
+        payment: kernel::program::CoinTransition,
+    ) -> Result<kernel::program::AuthorizedProgramInvocation, String> {
+        if asset != kernel::shielded::XPQ_SHIELDED_ASSET {
+            return Err("non-XPQ shielded transfers require a separate XPQ fee proof; build both proofs and use sign_shielded_invocation_with_xpq_fee".into());
+        }
+        if payment.signer != self.program_id {
+            return Err("shielded payment signer does not match the active wallet account".into());
+        }
+        if transparent_delta == 0 && (!payment.inputs.is_empty() || !payment.outputs.is_empty()) {
+            return Err("private XPQ transfers fund fees from shielded notes, not transparent coin inputs or outputs".into());
+        }
+        let account = self.shielded_account();
+        let mut rng = rand_core_halo2::OsRng;
+        let transaction = account
+            .build_payment(
+                asset,
+                anchor,
+                transparent_delta,
+                available,
+                spent,
+                outputs,
+                pool_state,
+                proving_key,
+                &mut rng,
+            )
+            .map_err(|error| error.to_string())?
+            .with_transparent_asset(self.program_id, Vec::new(), None);
+        let call = kernel::program::system::monetary::shielded_call(&transaction)
+            .map_err(|error| format!("invalid shielded call: {error:?}"))?;
+        self.sign_program_call(call, payment)
+    }
+
+    /// Attach an independently proven shielded XPQ fee payment and sign the
+    /// shielded call. Consensus checks its value against the exact fee and burn.
+    #[cfg(feature = "shielded")]
+    pub fn sign_shielded_invocation_with_xpq_fee(
+        &self,
+        mut transaction: kernel::shielded::ShieldedTransaction,
+        mut fee_payment: kernel::shielded::ShieldedTransaction,
+        payment: kernel::program::CoinTransition,
+    ) -> Result<kernel::program::AuthorizedProgramInvocation, String> {
+        transaction.actor = self.program_id;
+        fee_payment.actor = self.program_id;
+        if payment.signer != self.program_id
+            || !payment.inputs.is_empty()
+            || !payment.outputs.is_empty()
+            || transaction.actor != self.program_id
+            || fee_payment.actor != self.program_id
+        {
+            return Err("shielded fee payment must use this wallet and have no public XPQ inputs or outputs".into());
+        }
+        let transaction = transaction
+            .with_xpq_fee_payment(fee_payment)
+            .map_err(|error| error.to_string())?;
+        let call = kernel::program::system::monetary::shielded_call(&transaction)
+            .map_err(|error| format!("invalid shielded call: {error:?}"))?;
+        let invocation = self.sign_program_call(call, payment)?;
+        let encoded_size = borsh::to_vec(&invocation)
+            .map_err(|error| format!("encode shielded invocation: {error}"))?
+            .len();
+        if encoded_size > kernel::program::MAX_PROGRAM_INVOCATION_SIZE {
+            return Err("shielded invocation exceeds the consensus size limit".into());
+        }
+        Ok(invocation)
+    }
+
+    /// Scan native XPQ notes from a confirmed transaction, including an
+    /// attached XPQ fee proof on a program-asset transaction.
+    #[cfg(feature = "shielded")]
+    pub fn scan_shielded_transaction(
+        &self,
+        store: &mut kernel::shielded::wallet::ShieldedNoteStore,
+        transaction: &kernel::shielded::ShieldedTransaction,
+    ) -> Result<(), String> {
+        let account = self.shielded_account();
+        if transaction.asset == kernel::shielded::XPQ_SHIELDED_ASSET {
+            store
+                .apply_transaction(&account, transaction)
+                .map_err(|error| error.to_string())?;
+        }
+        if let Some(fee_payment) = transaction.xpq_fee_payment.as_deref() {
+            store
+                .apply_transaction(&account, fee_payment)
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }
+
+    /// Select from the local note index, create change and proof, then sign
+    /// the shielded ProgramCall with this transparent wallet account.
+    #[cfg(feature = "shielded")]
+    pub fn build_shielded_invocation_from_store(
+        &self,
+        asset: kernel::monetary::asset::AssetContract,
+        anchor: pasta_curves::pallas::Base,
+        transparent_delta: i128,
+        store: &kernel::shielded::wallet::ShieldedNoteStore,
+        outputs: &[(kernel::crypto::ShieldedAddress, u64, Vec<u8>)],
+        pool_state: &kernel::shielded::ShieldedPoolState,
+        proving_key: &kernel::shielded::circuit::ProvingKey,
+        payment: kernel::program::CoinTransition,
+    ) -> Result<kernel::program::AuthorizedProgramInvocation, String> {
+        let account = self.shielded_account();
+        let available = store
+            .unspent_notes(&account)
+            .map_err(|error| error.to_string())?;
+        let spent = store.spent_nullifiers();
+        self.build_shielded_invocation(
+            asset,
+            anchor,
+            transparent_delta,
+            &available,
+            &spent,
+            outputs,
+            pool_state,
+            proving_key,
+            payment,
+        )
+    }
+
     fn validate_account_metadata(&self) -> Result<(), String> {
         let unique: std::collections::BTreeSet<_> = self.account_salts.iter().collect();
         if self.account_salts.is_empty()
@@ -439,36 +603,7 @@ impl AccountWallet {
         payment: kernel::program::CoinTransition,
     ) -> Result<kernel::program::AuthorizedProgramInvocation, String> {
         self.validate_account_metadata()?;
-        self.sign_program_call_as(
-            call,
-            payment,
-            self.program_id,
-            kernel::crypto::authorization_salt_from_account_salt(&self.account_salt),
-        )
-    }
-
-    /// Sign an XPQ transfer from a legacy 32-byte-salt account without adding
-    /// that account to the wallet or making it selectable for other commands.
-    pub fn sign_xpq_transfer_with_legacy_salt(
-        &self,
-        salt: kernel::crypto::AuthorizationSalt,
-        payment: kernel::program::CoinTransition,
-    ) -> Result<kernel::program::AuthorizedProgramInvocation, String> {
-        self.validate_account_metadata()?;
-        let signer = kernel::crypto::program_id_from_public_key_with_authorization_salt(
-            &self.public_key,
-            &salt,
-        )
-        .map_err(|error| error.to_string())?;
-        if payment.signer != signer {
-            return Err("transfer signer does not match the legacy salt account".into());
-        }
-        self.sign_program_call_as(
-            extension::coin_program::transfer_call(),
-            payment,
-            signer,
-            salt,
-        )
+        self.sign_program_call_as(call, payment, self.program_id, self.account_salt)
     }
 
     fn sign_program_call_as(
@@ -476,7 +611,7 @@ impl AccountWallet {
         call: extension::script::call::ProgramCall,
         payment: kernel::program::CoinTransition,
         signer: ProgramId,
-        authorization_salt: kernel::crypto::AuthorizationSalt,
+        account_salt: kernel::crypto::AccountSalt,
     ) -> Result<kernel::program::AuthorizedProgramInvocation, String> {
         let chain = kernel::genesis::chain_context().map_err(|e| e.to_string())?;
         let commitment =
@@ -487,7 +622,7 @@ impl AccountWallet {
             call,
             payment,
             authorization: kernel::program::AccountAuthorization {
-                salt: authorization_salt,
+                salt: account_salt,
                 public_key: self.public_key.clone(),
                 signature: self.signing_seed.sign(commitment.as_bytes()),
             },
@@ -508,7 +643,7 @@ impl AccountWallet {
             deploy,
             payment,
             authorization: kernel::program::AccountAuthorization {
-                salt: kernel::crypto::authorization_salt_from_account_salt(&self.account_salt),
+                salt: self.account_salt,
                 public_key: self.public_key.clone(),
                 signature: kernel::crypto::AccountSignature {
                     account: self.account(),
@@ -527,6 +662,69 @@ impl AccountWallet {
 mod tests {
 
     use super::*;
+
+    fn wallet_json(bytes: &[u8]) -> serde_json::Value {
+        let file: WalletFile = borsh::from_slice(wallet_payload(bytes).unwrap()).unwrap();
+        serde_json::to_value(&file).unwrap()
+    }
+
+    #[test]
+    fn wallet_dat_roundtrip_and_json_compatibility() {
+        let phrase = encode_bip39_mnemonic(&[22; BIP39_MNEMONIC_12_ENTROPY_BYTES]).unwrap();
+        let mut wallet = account_wallet_from_bip39_mnemonic(&phrase, Signature::MlDsa44).unwrap();
+        wallet.mnemonic = Some(phrase);
+        let dat = account_wallet_file_bytes(&wallet).unwrap();
+        assert!(dat.starts_with(WALLET_DAT_MAGIC));
+        let restored = account_wallet_from_file_bytes(&dat).unwrap();
+        assert_eq!(restored.program_id, wallet.program_id);
+        assert_eq!(restored.public_key, wallet.public_key);
+        assert_eq!(
+            wallet_program_id_from_file_bytes(&dat).unwrap(),
+            wallet.program_id
+        );
+        assert_eq!(
+            wallet_file_signature_account(&dat).unwrap(),
+            Some(Signature::MlDsa44)
+        );
+
+        // Existing version 2 JSON wallets remain readable while users migrate.
+        let payload = wallet_payload(&dat).unwrap();
+        let file: WalletFile = borsh::from_slice(payload).unwrap();
+        let legacy_json = serde_json::to_vec(&file).unwrap();
+        assert_eq!(
+            account_wallet_from_file_bytes(&legacy_json)
+                .unwrap()
+                .program_id,
+            wallet.program_id
+        );
+    }
+
+    #[cfg(feature = "shielded")]
+    #[test]
+    fn wallet_rejects_a_stored_shielded_receiver_for_another_seed() {
+        let phrase = encode_bip39_mnemonic(&[31; 16]).unwrap();
+        let mut wallet = account_wallet_from_bip39_mnemonic(&phrase, Signature::MlDsa44).unwrap();
+        wallet.mnemonic = Some(phrase);
+        let address = wallet.initialize_shielded_address().unwrap();
+        let dat = account_wallet_file_bytes(&wallet).unwrap();
+        let restored = account_wallet_from_file_bytes(&dat).unwrap();
+        assert_eq!(restored.shielded_address().unwrap(), address);
+        assert_eq!(*restored.shielded_cache_key(), *wallet.shielded_cache_key());
+        let other = ShieldedAccount::from_seed(&[32; 32]);
+        let foreign_address = other.address(&mut rand_core_halo2::OsRng).unwrap();
+        let mut file: WalletFile = borsh::from_slice(wallet_payload(&dat).unwrap()).unwrap();
+        file.shielded_address = Some(foreign_address.to_string());
+        let mut tampered = WALLET_DAT_MAGIC.to_vec();
+        tampered.extend_from_slice(&borsh::to_vec(&file).unwrap());
+        assert!(
+            account_wallet_from_file_bytes(&tampered)
+                .unwrap_err()
+                .contains("shielded address does not match")
+        );
+        wallet.shielded_address = Some(foreign_address);
+        assert!(account_wallet_file_bytes(&wallet).is_err());
+        assert!(wallet.shielded_address().is_err());
+    }
 
     /* Legacy wallet tests removed with the account-only chain reset.
 
@@ -652,7 +850,7 @@ mod tests {
             assert_eq!(restored.select_account([0; 16]).unwrap(), first);
             assert_eq!(restored.public_key, key);
             for case in 0..4 {
-                let mut json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                let mut json = wallet_json(&bytes);
                 match case {
                     0 => json["account_salt"] = hex::encode([3; 16]).into(),
                     1 => json["account_salts"] = serde_json::json!([hex::encode([0; 16])]),
@@ -712,6 +910,11 @@ mod tests {
                 },
                 empty.programs(),
                 empty.extensions(),
+                kernel::shielded::ShieldedPoolState::default(),
+                std::collections::BTreeMap::<
+                    kernel::monetary::asset::AssetContract,
+                    kernel::shielded::ShieldedPoolState,
+                >::new(),
             ))
             .unwrap(),
         )
@@ -735,18 +938,15 @@ mod tests {
         let signed = alice
             .sign_xpq_transfer(payment(alice.program_id, 1_000_000 - burn))
             .unwrap();
-        assert_eq!(
-            signed.authorization.salt,
-            kernel::crypto::authorization_salt_from_account_salt(&[1; 16])
-        );
+        assert_eq!(signed.authorization.salt, [1; 16]);
         assert!(signed.verify_authorizations(chain, 1).unwrap());
         let mut forged = signed.clone();
-        forged.authorization.salt = [2; 32];
+        forged.authorization.salt = [2; 16];
         assert!(!forged.verify_authorizations(chain, 1).unwrap());
         let mut relabeled = signed.clone();
         relabeled.signer = bob.program_id;
         relabeled.payment.signer = bob.program_id;
-        relabeled.authorization.salt = [2; 32];
+        relabeled.authorization.salt = [2; 16];
         assert!(!relabeled.verify_authorizations(chain, 1).unwrap());
         let original = state.clone();
         assert!(
@@ -818,10 +1018,7 @@ mod tests {
         let signed = alice
             .sign_deploy_program(program, deploy_payment(1_000_000 - cost.as_zeno()))
             .unwrap();
-        assert_eq!(
-            signed.authorization.salt,
-            kernel::crypto::authorization_salt_from_account_salt(&[1; 16])
-        );
+        assert_eq!(signed.authorization.salt, [1; 16]);
         let mut deployed = original;
         deployed
             .apply_deploy_with_applications(
@@ -913,7 +1110,7 @@ mod tests {
 
             let bytes = account_wallet_file_bytes(&wallet).unwrap();
 
-            let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            let json = wallet_json(&bytes);
 
             assert_eq!(json["public_key"], hex::encode(&wallet.public_key.bytes));
 
@@ -954,7 +1151,7 @@ mod tests {
 
         let bytes = account_wallet_file_bytes(&wallet).unwrap();
 
-        let mut json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let mut json = wallet_json(&bytes);
 
         json["public_key"] = serde_json::Value::String("00".repeat(wallet.public_key.bytes.len()));
 

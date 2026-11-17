@@ -53,7 +53,7 @@ UTXO set. Independent cache checks are exercised in tests and during recovery.
   the map and cache.
 - An asset output collision after input consumption preserves the original state.
 - Burn followed by mint cannot bypass the lifetime issuance cap.
-- Mint amount overflow at u128::MAX and nonce overflow at u64::MAX are rejected
+- Mint amount overflow at u64::MAX and nonce overflow at u64::MAX are rejected
   without mutation.
 - Corrupted serialized fixtures exercise mismatched totals, forged coin caches,
   zero coin/share amounts, invalid asset metadata, unknown assets, overflow,

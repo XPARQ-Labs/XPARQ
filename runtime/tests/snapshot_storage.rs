@@ -272,6 +272,75 @@ mod snapshot;
 mod storage;
 
 #[test]
+fn node_rejects_missing_chain_identity_on_restart_and_full_replay() {
+    use kernel::{block::block_bytes, genesis::genesis_block};
+    use redb::{ReadableDatabase, TableDefinition};
+
+    let directory = std::env::temp_dir().join(format!(
+        "xparq-missing-chain-identity-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let genesis = genesis_block().unwrap();
+    let bytes = block_bytes(&genesis).unwrap();
+    storage::append_block_and_replace_mempool(
+        &directory,
+        &storage::StoredCanonicalBlock {
+            height: 0,
+            hash: genesis.hash().unwrap().0,
+            bytes: bytes.clone(),
+            transactions: vec![],
+            activities: vec![],
+        },
+        &[],
+    )
+    .unwrap();
+    storage::release_cached_database(&directory);
+
+    const METADATA: TableDefinition<&str, &[u8]> = TableDefinition::new("metadata");
+    const BLOCKS: TableDefinition<u64, &[u8]> = TableDefinition::new("canonical_blocks");
+    {
+        let database = redb::Database::open(directory.join("xparq.redb")).unwrap();
+        let transaction = database.begin_write().unwrap();
+        transaction
+            .open_table(METADATA)
+            .unwrap()
+            .remove("chain_spec_hash")
+            .unwrap();
+        transaction.commit().unwrap();
+    }
+
+    for full in [false, true] {
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_node"));
+        command.arg("check").arg(&directory);
+        if full {
+            command.arg("--full");
+        }
+        let result = command.output().unwrap();
+        assert!(
+            !result.status.success(),
+            "check full={full} unexpectedly accepted a database without chain identity: {}",
+            String::from_utf8_lossy(&result.stdout)
+        );
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(stderr.contains("missing chain_spec_hash"), "{stderr}");
+
+        // Inspect the file directly: storage APIs must reject it too, and must
+        // never assign a new identity to pre-existing data.
+        let database = redb::Database::open(directory.join("xparq.redb")).unwrap();
+        let transaction = database.begin_read().unwrap();
+        let metadata = transaction.open_table(METADATA).unwrap();
+        assert!(metadata.get("chain_spec_hash").unwrap().is_none());
+        let blocks = transaction.open_table(BLOCKS).unwrap();
+        assert_eq!(blocks.get(0).unwrap().unwrap().value(), bytes.as_slice());
+    }
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
 fn streaming_storage_failure_rolls_back_canonical_replacement() {
     use kernel::{block::block_bytes, genesis::genesis_block};
     let directory = std::env::temp_dir().join(format!(

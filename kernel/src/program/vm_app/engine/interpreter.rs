@@ -375,7 +375,10 @@ impl Engine<'_> {
                             asset_mint: Some(vm::MintAssetRequest {
                                 asset: vm::MintAssetTarget::Existing(asset),
                                 recipient,
-                                amount: Unit::from_units(amount),
+                                amount: Unit::from_units(
+                                    u64::try_from(amount)
+                                        .map_err(|_| ExecutionError::InvalidOperand)?,
+                                ),
                             }),
                         },
                         false,
