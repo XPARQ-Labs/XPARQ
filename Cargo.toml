@@ -13,8 +13,18 @@ rust-version = "1.90"
 license = "MIT"
 repository = "https://github.com/XPARQ-Labs/XPARQ"
 
+[workspace.lints.rust]
+# Keep unsafe code out of first-party crates. The wallet's tiny OS-hardening
+# FFI module carries a local, documented exception.
+unsafe_code = "deny"
+
 [profile.bench]
 debug = true
+
+[profile.release]
+# Keep debug/release overflow semantics aligned; consensus math still uses
+# checked operations so malformed inputs return errors instead of panicking.
+overflow-checks = true
 
 [workspace.dependencies]
 slh-dsa = { version = "=0.2.0-rc.5", path = "depend/slhdsa/slh-dsa", features = ["zeroize"] }
@@ -51,9 +61,15 @@ rand_core_halo2 = { package = "rand_core", version = "0.6.4", path = "depend/hal
 thiserror = { version = "2.0.21", path = "depend/halo2-transitive/thiserror" }
 
 [patch.crates-io]
+cfg-if = { path = "depend/utils/cfg-if" }
+getrandom = { path = "depend/utils/getrandom" }
+libc = { path = "depend/utils/libc" }
+once_cell = { path = "depend/utils/once_cell" }
 serde = { path = "depend/traits/serde" }
 serde_core = { path = "depend/traits/serde_core" }
 serde_derive = { path = "depend/traits/serde_derive" }
+static_assertions = { path = "depend/utils/static_assertions" }
+zeroize = { path = "depend/traits/zeroize" }
 autocfg = { path = "depend/utils/autocfg" }
 block-buffer = { path = "depend/utils/block-buffer" }
 crypto-bigint = { path = "depend/sqisign/crypto-bigint-0.7" }
@@ -97,4 +113,18 @@ opt-level = 3
 [profile.dev.package.shake]
 opt-level = 3
 [profile.dev.package.keccak]
+opt-level = 3
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.ml-dsa]
+opt-level = 3
+[profile.dev.package.halo2_proofs]
+opt-level = 3
+[profile.dev.package.halo2_gadgets]
+opt-level = 3
+[profile.dev.package.halo2_poseidon]
+opt-level = 3
+[profile.dev.package.pasta_curves]
+opt-level = 3
+[profile.dev.package.chacha20poly1305]
 opt-level = 3

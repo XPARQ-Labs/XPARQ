@@ -10,7 +10,7 @@ pub fn execute_transfer<H: CoinHost + ?Sized>(
     outputs: &[(Owner, u64)],
     miner: crypto::ProgramId,
     miner_fee: u64,
-    shielded_delta: i64,
+    shielded_delta: i128,
 ) -> Result<(), TransferError<H::Error>> {
     let mut input_total = 0u64;
     for id in inputs {
@@ -23,7 +23,11 @@ pub fn execute_transfer<H: CoinHost + ?Sized>(
             .ok_or(TransferError::AmountOverflow)
     })?;
     let (unshielded, shielded) = if shielded_delta < 0 {
-        (shielded_delta.unsigned_abs(), 0)
+        (
+            u64::try_from(shielded_delta.unsigned_abs())
+                .map_err(|_| TransferError::AmountOverflow)?,
+            0,
+        )
     } else {
         (
             0,
@@ -77,7 +81,7 @@ impl ApplicationExecutor for TestApplications {
         outputs: &[(crate::common::Owner, u64)],
         miner: ProgramId,
         fee: u64,
-        shielded_delta: i64,
+        shielded_delta: i128,
     ) -> Result<(), TransferError<StateError>> {
         execute_transfer(host, inputs, outputs, miner, fee, shielded_delta)
     }

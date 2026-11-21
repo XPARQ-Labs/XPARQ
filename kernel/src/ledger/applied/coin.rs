@@ -60,7 +60,7 @@ impl LedgerState {
         intent: &CoinTransition,
         commitment: AuthorizationCommitment,
         block_miner: ProgramId,
-        shielded_delta: i64,
+        shielded_delta: i128,
         applications: &dyn crate::program::application::ApplicationExecutor,
     ) -> Result<CoinRollbackJournal, StateError> {
         self.execute_coin_program_with_checkpoint_and_applications(
@@ -100,7 +100,7 @@ impl LedgerState {
         intent: &CoinTransition,
         commitment: AuthorizationCommitment,
         block_miner: ProgramId,
-        shielded_delta: i64,
+        shielded_delta: i128,
         mut checkpoint: impl FnMut(TransitionPoint) -> Result<(), StateError>,
         applications: &dyn crate::program::application::ApplicationExecutor,
     ) -> Result<CoinRollbackJournal, StateError> {
@@ -129,7 +129,11 @@ impl LedgerState {
                     total.checked_add(*amount).ok_or(StateError::AmountOverflow)
                 })?;
             let (unshielded, shielded) = if shielded_delta < 0 {
-                (shielded_delta.unsigned_abs(), 0)
+                (
+                    u64::try_from(shielded_delta.unsigned_abs())
+                        .map_err(|_| StateError::AmountOverflow)?,
+                    0,
+                )
             } else {
                 (
                     0,

@@ -1,4 +1,8 @@
 //! Best-effort operating-system hardening for wallet processes handling secrets.
+#![allow(
+    unsafe_code,
+    reason = "Narrow, documented OS FFI used for process memory hardening"
+)]
 
 pub fn harden_process_memory() -> Result<(), String> {
     platform::harden_process_memory()

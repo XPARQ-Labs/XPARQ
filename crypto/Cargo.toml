@@ -6,6 +6,9 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[lints]
+workspace = true
+
 [features]
 # Opt-in backend comparison; this does not register a SHA2 account scheme.
 slh-sha2-benchmark = ["slh-dsa/sha2"]

@@ -4,3 +4,9 @@
 check-all = "check --workspace --all-targets --locked"
 fmt-check = "fmt --all -- --check"
 lint = "clippy --workspace --all-targets --locked"
+
+[source.crates-io]
+replace-with = "vendored-sources"
+
+[source.vendored-sources]
+directory = "vendor"

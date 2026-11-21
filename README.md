@@ -373,7 +373,7 @@ and refreshes the public IP addresses shared through discovery every 60 seconds.
 
 ### Automatic NAT traversal
 
-XPARQ can attempt to map its P2P listener through a compatible NAT gateway:
+XPARQ can attempt NAT-PMP or PCP mapping for its P2P listener:
 
 ```bash
 ./target/release/node run \
@@ -381,6 +381,13 @@ XPARQ can attempt to map its P2P listener through a compatible NAT gateway:
 ```
 
 `--public-addr` and `--nat-traversal` are mutually exclusive.
+
+UPnP is disabled in the default build. To include UPnP gateway discovery as an
+additional mapping method, build the node with:
+
+```bash
+cargo build --release -p node --features upnp
+```
 
 Nodes exchange reachable peer addresses automatically during synchronization
 and refresh them over active P2P sessions every 60 seconds. A node that should

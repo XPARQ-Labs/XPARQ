@@ -15,7 +15,7 @@ pub(super) fn coin_utxo_total(state: &LedgerState) -> Result<Zeno, LedgerError> 
 pub(super) fn expected_coin_burn(
     state: &LedgerState,
     intent: &CoinTransition,
-    shielded_delta: i64,
+    shielded_delta: i128,
 ) -> Result<Zeno, LedgerError> {
     let (inputs, outputs) = intent
         .coin_parts()
@@ -41,7 +41,13 @@ pub(super) fn expected_coin_burn(
         })?;
 
     let (unshielded, shielded) = if shielded_delta < 0 {
-        (Zeno::from_zeno(shielded_delta.unsigned_abs()), Zeno::ZERO)
+        (
+            Zeno::from_zeno(
+                u64::try_from(shielded_delta.unsigned_abs())
+                    .map_err(|_| LedgerError::SupplyOverflow)?,
+            ),
+            Zeno::ZERO,
+        )
     } else {
         (
             Zeno::ZERO,

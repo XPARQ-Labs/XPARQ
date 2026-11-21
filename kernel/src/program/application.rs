@@ -45,7 +45,7 @@ pub trait ApplicationExecutor: Send + Sync {
         outputs: &[(Owner, u64)],
         miner: ProgramId,
         miner_fee: u64,
-        shielded_delta: i64,
+        shielded_delta: i128,
     ) -> Result<(), TransferError<StateError>> {
         if shielded_delta != 0 {
             return Err(TransferError::Host(StateError::InvalidTransition));

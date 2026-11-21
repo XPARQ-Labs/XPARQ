@@ -83,6 +83,7 @@ pub fn quote_shielded_xpq_funding(
         .ok_or(ProgramConsensusError::ZenoOverflow)
 }
 
+#[warn(clippy::arithmetic_side_effects)]
 fn prepare_program_call(
     transaction: AuthorizedProgramInvocation,
     chain: ChainContext,
@@ -107,7 +108,7 @@ fn prepare_program_call(
     }
     let mut vm_quote = crate::program::vm_transfer::TransferQuote::default();
     #[allow(unused_mut)]
-    let mut shielded_delta = 0i64;
+    let mut shielded_delta = 0i128;
     let vm_fuel = match crate::program::system::script::execute::decode_program(&transaction.call)
         .map_err(|_| ProgramConsensusError::Intent(IntentError::InvalidAssetCall))?
     {
@@ -337,8 +338,13 @@ fn prepare_program_call(
         .ok_or(ProgramConsensusError::Intent(IntentError::InvalidAssetCall))?;
     let fee = transaction.payment.charges.miner_fee;
     let transition = StateTransitionWeight {
-        created_coin_utxos: count_coin_outputs(outputs, fee)? + vm_quote.created_coin_utxos,
-        consumed_coin_utxos: inputs.len() as u64 + vm_quote.consumed_coin_utxos,
+        created_coin_utxos: count_coin_outputs(outputs, fee)?
+            .checked_add(vm_quote.created_coin_utxos)
+            .ok_or_else(weight_overflow)?,
+        consumed_coin_utxos: u64::try_from(inputs.len())
+            .map_err(|_| weight_overflow())?
+            .checked_add(vm_quote.consumed_coin_utxos)
+            .ok_or_else(weight_overflow)?,
         created_state_weight,
     };
     let required_burn = ProtocolBurn::for_program_call(transition, transaction_size)?
@@ -364,8 +370,7 @@ fn prepare_program_call(
                     }) {
                         return Err(ProgramConsensusError::RecipientMismatch);
                     }
-                    shielded_delta = i64::try_from(shielded.transparent_delta)
-                        .map_err(|_| ProgramConsensusError::ZenoOverflow)?;
+                    shielded_delta = shielded.transparent_delta;
                 }
                 (std::cmp::Ordering::Less, false) => {
                     // An XPQ Unshield includes withdrawal value plus fee/burn
@@ -377,29 +382,27 @@ fn prepare_program_call(
                         sum.checked_add(output.amount.as_zeno())
                             .ok_or(ProgramConsensusError::ZenoOverflow)
                     })?;
+                    let expected_delta = negative_zeno_delta(withdrawal)?
+                        .checked_add(negative_zeno_delta(funding)?)
+                        .ok_or(ProgramConsensusError::ZenoOverflow)?;
                     if outputs.len() != 1
                         || (enforce_fee_proof_amount
-                            && shielded.transparent_delta
-                                != -i128::from(withdrawal)
-                                    - i128::try_from(funding)
-                                        .map_err(|_| ProgramConsensusError::ZenoOverflow)?)
+                            && shielded.transparent_delta != expected_delta)
                     {
                         return Err(ProgramConsensusError::ValueMismatch);
                     }
-                    shielded_delta = i64::try_from(shielded.transparent_delta)
-                        .map_err(|_| ProgramConsensusError::ZenoOverflow)?;
+                    shielded_delta = shielded.transparent_delta;
                 }
                 (std::cmp::Ordering::Less, true) => {
                     // Private XPQ transfers fund their fee from the same pool.
                     if (enforce_fee_proof_amount
-                        && shielded.transparent_delta != -i128::from(funding))
+                        && shielded.transparent_delta != negative_zeno_delta(funding)?)
                         || (enforce_fee_proof_amount
                             && ledger.shielded().pool_balance().as_zeno() < funding)
                     {
                         return Err(ProgramConsensusError::ValueMismatch);
                     }
-                    shielded_delta =
-                        -i64::try_from(funding).map_err(|_| ProgramConsensusError::ZenoOverflow)?;
+                    shielded_delta = negative_zeno_delta(funding)?;
                 }
                 (std::cmp::Ordering::Equal, _) => {
                     if enforce_fee_proof_amount {
@@ -414,13 +417,14 @@ fn prepare_program_call(
             if enforce_fee_proof_amount && ledger.shielded().pool_balance().as_zeno() < funding {
                 return Err(ProgramConsensusError::ValueMismatch);
             }
-            shielded_delta =
-                -i64::try_from(funding).map_err(|_| ProgramConsensusError::ZenoOverflow)?;
+            shielded_delta = negative_zeno_delta(funding)?;
             let fee_proof = shielded
                 .xpq_fee_payment
                 .as_deref()
                 .ok_or(ProgramConsensusError::ValueMismatch)?;
-            if enforce_fee_proof_amount && fee_proof.transparent_delta != -i128::from(funding) {
+            if enforce_fee_proof_amount
+                && fee_proof.transparent_delta != negative_zeno_delta(funding)?
+            {
                 return Err(ProgramConsensusError::ValueMismatch);
             }
         }
@@ -450,4 +454,14 @@ fn prepare_program_call(
         created_state_weight,
         height: current_height,
     })
+}
+
+fn weight_overflow() -> ProgramConsensusError {
+    ProgramConsensusError::Burn(crate::consensus::BurnError::WeightOverflow)
+}
+
+fn negative_zeno_delta(value: u64) -> Result<i128, ProgramConsensusError> {
+    i128::from(value)
+        .checked_neg()
+        .ok_or(ProgramConsensusError::ZenoOverflow)
 }

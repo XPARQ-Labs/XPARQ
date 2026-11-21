@@ -54,7 +54,7 @@ pub(crate) fn validate_coin_inputs_with_shielded_delta(
     miner_fee: Zeno,
     signer: ProgramId,
     state: &impl ProgramStateView,
-    shielded_delta: i64,
+    shielded_delta: i128,
 ) -> Result<Zeno, ProgramConsensusError> {
     ensure_unique_coin_ids(inputs.iter().copied())?;
     // A registered contract must execute its own policy; a matching key proof
@@ -82,7 +82,13 @@ pub(crate) fn validate_coin_inputs_with_shielded_delta(
     })?;
 
     let (unshielded, shielded) = if shielded_delta < 0 {
-        (Zeno::from_zeno(shielded_delta.unsigned_abs()), Zeno::ZERO)
+        (
+            Zeno::from_zeno(
+                u64::try_from(shielded_delta.unsigned_abs())
+                    .map_err(|_| ProgramConsensusError::ZenoOverflow)?,
+            ),
+            Zeno::ZERO,
+        )
     } else {
         (
             Zeno::ZERO,

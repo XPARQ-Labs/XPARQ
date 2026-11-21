@@ -119,7 +119,7 @@ name = "block-buffer"
 version = "0.12.1"
 dependencies = [
  "hybrid-array",
- "zeroize 1.9.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zeroize",
 ]
 
 [[package]]
@@ -135,7 +135,7 @@ dependencies = [
 name = "borsh-derive"
 version = "1.8.0"
 dependencies = [
- "once_cell 1.21.4",
+ "once_cell",
  "proc-macro-crate",
  "proc-macro2",
  "quote",
@@ -164,12 +164,6 @@ version = "1.0.4"
 
 [[package]]
 name = "cfg-if"
-version = "1.0.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9330f8b2ff13f34540b44e946ef35111825727b38d33286ef986142615121801"
-
-[[package]]
-name = "cfg-if"
 version = "1.0.5"
 
 [[package]]
@@ -192,7 +186,7 @@ dependencies = [
  "cfg-if 1.0.4",
  "cpufeatures 0.3.0",
  "rand_core 0.10.1",
- "zeroize 1.9.0",
+ "zeroize",
 ]
 
 [[package]]
@@ -203,7 +197,7 @@ dependencies = [
  "chacha20 0.9.1",
  "cipher",
  "poly1305",
- "zeroize 1.9.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zeroize",
 ]
 
 [[package]]
@@ -212,7 +206,7 @@ version = "0.4.4"
 dependencies = [
  "crypto-common 0.1.7",
  "inout",
- "zeroize 1.9.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zeroize",
 ]
 
 [[package]]
@@ -239,7 +233,7 @@ version = "0.1.1"
 name = "cpufeatures"
 version = "0.2.17"
 dependencies = [
- "libc 0.2.189",
+ "libc",
 ]
 
 [[package]]
@@ -248,14 +242,14 @@ version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "59ed5838eebb26a2bb2e58f6d5b5316989ae9d08bab10e0e6d103e656d1b0280"
 dependencies = [
- "libc 0.2.189 (registry+https://github.com/rust-lang/crates.io-index)",
+ "libc",
 ]
 
 [[package]]
 name = "cpufeatures"
 version = "0.3.0"
 dependencies = [
- "libc 0.2.189",
+ "libc",
 ]
 
 [[package]]
@@ -264,7 +258,7 @@ version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5ca28b0ae3115b884660db4118d803791fd6756b6e88f39c0f3f7859060d7566"
 dependencies = [
- "libc 0.2.189 (registry+https://github.com/rust-lang/crates.io-index)",
+ "libc",
 ]
 
 [[package]]
@@ -314,9 +308,9 @@ dependencies = [
  "sha3",
  "shake",
  "slh-dsa",
- "static_assertions 1.1.0",
+ "static_assertions",
  "xparq-sqisign",
- "zeroize 1.9.0",
+ "zeroize",
 ]
 
 [[package]]
@@ -359,7 +353,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a878c850e9e421b20262e9b41f9c860e4785fa07541c266b62ff9d1ef998a80a"
 dependencies = [
  "const-oid",
- "zeroize 1.9.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zeroize",
 ]
 
 [[package]]
@@ -378,7 +372,7 @@ dependencies = [
  "block-buffer 0.12.1",
  "crypto-common 0.2.2",
  "ctutils",
- "zeroize 1.9.0",
+ "zeroize",
 ]
 
 [[package]]
@@ -441,7 +435,7 @@ name = "fn-dsa-kgen"
 version = "0.4.0"
 dependencies = [
  "fn-dsa-comm",
- "zeroize 1.9.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zeroize",
 ]
 
 [[package]]
@@ -449,7 +443,7 @@ name = "fn-dsa-sign"
 version = "0.4.0"
 dependencies = [
  "fn-dsa-comm",
- "zeroize 1.9.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zeroize",
 ]
 
 [[package]]
@@ -488,8 +482,8 @@ version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ff2abc00be7fca6ebc474524697ae276ad847ad0a6b3faa4bcb027e9a4614ad0"
 dependencies = [
- "cfg-if 1.0.4 (registry+https://github.com/rust-lang/crates.io-index)",
- "libc 0.2.189 (registry+https://github.com/rust-lang/crates.io-index)",
+ "cfg-if 1.0.4",
+ "libc",
  "wasi",
 ]
 
@@ -499,8 +493,8 @@ version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "899def5c37c4fd7b2664648c28120ecec138e4d395b459e5ca34f9cce2dd77fd"
 dependencies = [
- "cfg-if 1.0.4 (registry+https://github.com/rust-lang/crates.io-index)",
- "libc 0.2.189 (registry+https://github.com/rust-lang/crates.io-index)",
+ "cfg-if 1.0.4",
+ "libc",
  "r-efi 5.3.0",
  "wasip2",
 ]
@@ -510,20 +504,9 @@ name = "getrandom"
 version = "0.4.3"
 dependencies = [
  "cfg-if 1.0.4",
- "libc 0.2.189",
+ "libc",
  "r-efi 6.0.0",
  "rand_core 0.10.1",
-]
-
-[[package]]
-name = "getrandom"
-version = "0.4.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "300e883d756b2e4ec94e02791f39b04b522276138852cfc41d9fb7e904106099"
-dependencies = [
- "cfg-if 1.0.4 (registry+https://github.com/rust-lang/crates.io-index)",
- "libc 0.2.189 (registry+https://github.com/rust-lang/crates.io-index)",
- "r-efi 6.0.0 (registry+https://github.com/rust-lang/crates.io-index)",
 ]
 
 [[package]]
@@ -625,7 +608,7 @@ version = "0.4.13"
 dependencies = [
  "ctutils",
  "typenum",
- "zeroize 1.9.0",
+ "zeroize",
 ]
 
 [[package]]
@@ -799,9 +782,9 @@ dependencies = [
  "pasta_curves",
  "rand_core 0.6.4",
  "serde",
- "static_assertions 1.1.0",
+ "static_assertions",
  "thiserror",
- "zeroize 1.9.0",
+ "zeroize",
 ]
 
 [[package]]
@@ -816,12 +799,6 @@ dependencies = [
 [[package]]
 name = "libc"
 version = "0.2.189"
-
-[[package]]
-name = "libc"
-version = "0.2.189"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2"
 
 [[package]]
 name = "libm"
@@ -845,7 +822,7 @@ version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ea1f30cedd69f0a2954655f7188c6a834246d2bcf1e315e2ac40c4b24dc9519"
 dependencies = [
- "cfg-if 1.0.4 (registry+https://github.com/rust-lang/crates.io-index)",
+ "cfg-if 1.0.4",
  "rayon",
 ]
 
@@ -865,9 +842,9 @@ version = "1.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1788edb87fdc09c7e26304471e2f5be8cdefb1b6930d6e3985fc02ff53bf86ee"
 dependencies = [
- "libc 0.2.189 (registry+https://github.com/rust-lang/crates.io-index)",
+ "libc",
  "wasi",
- "windows-sys 0.61.2",
+ "windows-sys",
 ]
 
 [[package]]
@@ -880,7 +857,7 @@ dependencies = [
  "module-lattice",
  "shake",
  "signature",
- "zeroize 1.9.0",
+ "zeroize",
 ]
 
 [[package]]
@@ -890,7 +867,7 @@ dependencies = [
  "ctutils",
  "hybrid-array",
  "num-traits",
- "zeroize 1.9.0",
+ "zeroize",
 ]
 
 [[package]]
@@ -900,14 +877,14 @@ dependencies = [
  "borsh",
  "bytes 1.12.1 (registry+https://github.com/rust-lang/crates.io-index)",
  "extension",
- "getrandom 0.4.3 (registry+https://github.com/rust-lang/crates.io-index)",
+ "getrandom 0.4.3",
  "hex",
  "igd-next",
  "kernel",
  "redb",
  "serde",
  "serde_json",
- "socket2 0.5.10",
+ "socket2",
  "tokio",
  "wallet",
 ]
@@ -942,12 +919,6 @@ name = "once_cell"
 version = "1.21.4"
 
 [[package]]
-name = "once_cell"
-version = "1.21.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
-
-[[package]]
 name = "opaque-debug"
 version = "0.3.1"
 
@@ -968,7 +939,7 @@ dependencies = [
  "group",
  "lazy_static",
  "rand 0.8.8",
- "static_assertions 1.1.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "static_assertions",
  "subtle",
 ]
 
@@ -1057,12 +1028,6 @@ name = "r-efi"
 version = "6.0.0"
 
 [[package]]
-name = "r-efi"
-version = "6.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
-
-[[package]]
 name = "radium"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1072,7 +1037,7 @@ checksum = "dc33ff2d4973d518d823d61aa239014831e521c75da58e3df4840d3f47749d09"
 name = "rand"
 version = "0.8.8"
 dependencies = [
- "libc 0.2.189 (registry+https://github.com/rust-lang/crates.io-index)",
+ "libc",
  "rand_chacha 0.3.1",
  "rand_core 0.6.4",
 ]
@@ -1162,7 +1127,7 @@ version = "4.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "de6c3b63e007e90ce536ec2ae4690826136a20ec8dbbbb400daef1bb999d2e36"
 dependencies = [
- "libc 0.2.189 (registry+https://github.com/rust-lang/crates.io-index)",
+ "libc",
 ]
 
 [[package]]
@@ -1206,7 +1171,7 @@ dependencies = [
 name = "sha2"
 version = "0.11.0"
 dependencies = [
- "cfg-if 1.0.4 (registry+https://github.com/rust-lang/crates.io-index)",
+ "cfg-if 1.0.4",
  "cpufeatures 0.3.1",
  "digest 0.11.3",
 ]
@@ -1261,7 +1226,7 @@ dependencies = [
  "signature",
  "typenum",
  "zerocopy",
- "zeroize 1.9.0",
+ "zeroize",
 ]
 
 [[package]]
@@ -1272,22 +1237,12 @@ checksum = "8ed6a63f02c8539c91a8685a86f4099661ba3da017932f6ebbea6de3f0fa7c90"
 
 [[package]]
 name = "socket2"
-version = "0.5.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e22376abed350d73dd1cd119b57ffccad95b4e585a7cda43e286245ce23c0678"
-dependencies = [
- "libc 0.2.189 (registry+https://github.com/rust-lang/crates.io-index)",
- "windows-sys 0.52.0",
-]
-
-[[package]]
-name = "socket2"
 version = "0.6.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
- "libc 0.2.189 (registry+https://github.com/rust-lang/crates.io-index)",
- "windows-sys 0.61.2",
+ "libc",
+ "windows-sys",
 ]
 
 [[package]]
@@ -1310,7 +1265,7 @@ dependencies = [
 name = "sponge-cursor"
 version = "0.1.0"
 dependencies = [
- "zeroize 1.9.0",
+ "zeroize",
 ]
 
 [[package]]
@@ -1322,12 +1277,6 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 [[package]]
 name = "static_assertions"
 version = "1.1.0"
-
-[[package]]
-name = "static_assertions"
-version = "1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "subtle"
@@ -1424,11 +1373,11 @@ version = "1.53.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ce3335fa71841cda333a58d7615b03901380ecf09d59b3296d21f8bbac0dde4e"
 dependencies = [
- "libc 0.2.189 (registry+https://github.com/rust-lang/crates.io-index)",
+ "libc",
  "mio",
  "pin-project-lite",
- "socket2 0.6.5",
- "windows-sys 0.61.2",
+ "socket2",
+ "windows-sys",
 ]
 
 [[package]]
@@ -1480,7 +1429,7 @@ version = "0.1.36"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "db97caf9d906fbde555dd62fa95ddba9eecfd14cb388e4f491a66d74cd5fb79a"
 dependencies = [
- "once_cell 1.21.4 (registry+https://github.com/rust-lang/crates.io-index)",
+ "once_cell",
 ]
 
 [[package]]
@@ -1494,7 +1443,7 @@ dependencies = [
  "byteorder",
  "crunchy",
  "hex",
- "static_assertions 1.1.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "static_assertions",
 ]
 
 [[package]]
@@ -1548,14 +1497,14 @@ dependencies = [
  "borsh",
  "bytes 1.12.1 (registry+https://github.com/rust-lang/crates.io-index)",
  "extension",
- "getrandom 0.4.3 (registry+https://github.com/rust-lang/crates.io-index)",
+ "getrandom 0.4.3",
  "hex",
  "kernel",
  "pasta_curves",
  "rand_core 0.6.4",
  "serde",
  "serde_json",
- "zeroize 1.9.0",
+ "zeroize",
 ]
 
 [[package]]
@@ -1581,85 +1530,12 @@ checksum = "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5"
 
 [[package]]
 name = "windows-sys"
-version = "0.52.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "282be5f36a8ce781fad8c8ae18fa3f9beff57ec1b52cb3de0789201425d9a33d"
-dependencies = [
- "windows-targets",
-]
-
-[[package]]
-name = "windows-sys"
 version = "0.61.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
 dependencies = [
  "windows-link",
 ]
-
-[[package]]
-name = "windows-targets"
-version = "0.52.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9b724f72796e036ab90c1021d4780d4d3d648aca59e491e6b98e725b84e99973"
-dependencies = [
- "windows_aarch64_gnullvm",
- "windows_aarch64_msvc",
- "windows_i686_gnu",
- "windows_i686_gnullvm",
- "windows_i686_msvc",
- "windows_x86_64_gnu",
- "windows_x86_64_gnullvm",
- "windows_x86_64_msvc",
-]
-
-[[package]]
-name = "windows_aarch64_gnullvm"
-version = "0.52.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "32a4622180e7a0ec044bb555404c800bc9fd9ec262ec147edd5989ccd0c02cd3"
-
-[[package]]
-name = "windows_aarch64_msvc"
-version = "0.52.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "09ec2a7bb152e2252b53fa7803150007879548bc709c039df7627cabbd05d469"
-
-[[package]]
-name = "windows_i686_gnu"
-version = "0.52.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8e9b5ad5ab802e97eb8e295ac6720e509ee4c243f69d781394014ebfe8bbfa0b"
-
-[[package]]
-name = "windows_i686_gnullvm"
-version = "0.52.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0eee52d38c090b3caa76c563b86c3a4bd71ef1a819287c19d586d7334ae8ed66"
-
-[[package]]
-name = "windows_i686_msvc"
-version = "0.52.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "240948bc05c5e7c6dabba28bf89d89ffce3e303022809e73deaefe4f6ec56c66"
-
-[[package]]
-name = "windows_x86_64_gnu"
-version = "0.52.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "147a5c80aabfbf0c7d901cb5895d1de30ef2907eb21fbbab29ca94c5b08b1a78"
-
-[[package]]
-name = "windows_x86_64_gnullvm"
-version = "0.52.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "24d5b23dc417412679681396f2b49f3de8c1473deb516bd34410872eff51ed0d"
-
-[[package]]
-name = "windows_x86_64_msvc"
-version = "0.52.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 
 [[package]]
 name = "winnow"
@@ -1727,7 +1603,7 @@ dependencies = [
  "signature",
  "subtle",
  "typenum",
- "zeroize 1.9.0",
+ "zeroize",
 ]
 
 [[package]]
@@ -1797,15 +1673,6 @@ dependencies = [
 [[package]]
 name = "zeroize"
 version = "1.9.0"
-dependencies = [
- "zeroize_derive",
-]
-
-[[package]]
-name = "zeroize"
-version = "1.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e13c156562582aa81c60cb29407084cdb54c4164760106ab78e6c5b0858cf64e"
 dependencies = [
  "zeroize_derive",
 ]

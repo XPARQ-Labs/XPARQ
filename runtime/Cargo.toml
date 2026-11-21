@@ -7,6 +7,9 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[lints]
+workspace = true
+
 [[bin]]
 name = "node"
 path = "src/main.rs"
@@ -17,6 +20,7 @@ mainnet = ["kernel/mainnet", "wallet/mainnet", "shielded"]
 testnet = ["kernel/testnet", "wallet/testnet", "shielded"]
 devnet = ["kernel/devnet", "wallet/devnet", "shielded"]
 shielded = ["kernel/shielded", "wallet/shielded"]
+upnp = ["dep:igd-next"]
 sqisign-blockchain-test = ["devnet", "wallet/sqisign-blockchain-test"]
 
 [dependencies]
@@ -25,12 +29,12 @@ borsh.workspace = true
 hex.workspace = true
 serde_json.workspace = true
 serde.workspace = true
-igd-next.workspace = true
+igd-next = { workspace = true, optional = true }
 getrandom.workspace = true
 redb.workspace = true
 kernel.workspace = true
 wallet = { version = "1.1.0", path = "../wallet", default-features = false }
-socket2 = "0.5.10"
+socket2 = "0.6.5"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time"] }
 bytes = "1"
 

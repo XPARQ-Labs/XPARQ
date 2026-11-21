@@ -36,7 +36,7 @@ impl ApplicationExecutor for SystemApplications {
         outputs: &[(Owner, u64)],
         miner: ProgramId,
         miner_fee: u64,
-        shielded_delta: i64,
+        shielded_delta: i128,
     ) -> Result<(), TransferError<StateError>> {
         crate::monetary::execute_transfer_with_shielded_delta(
             host,

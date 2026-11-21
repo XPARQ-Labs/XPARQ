@@ -3,6 +3,7 @@ use std::{
     time::Duration,
 };
 
+#[cfg(feature = "upnp")]
 use igd_next::{PortMappingProtocol, search_gateway};
 
 const NAT_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(3);
@@ -25,9 +26,12 @@ pub fn map_tcp_listener(listener: SocketAddr, lease: Duration) -> Result<NatMapp
     let local_addr = SocketAddr::new(IpAddr::V4(local_ip), listener.port());
     let lease_seconds = lease.as_secs().clamp(60, u32::MAX as u64) as u32;
     let mut errors = Vec::new();
-    match map_upnp(local_addr, listener.port(), lease_seconds) {
-        Ok(mapping) => return Ok(mapping),
-        Err(error) => errors.push(error),
+    #[cfg(feature = "upnp")]
+    {
+        match map_upnp(local_addr, listener.port(), lease_seconds) {
+            Ok(mapping) => return Ok(mapping),
+            Err(error) => errors.push(error),
+        }
     }
     match map_nat_pmp(local_addr, lease_seconds) {
         Ok(mapping) => return Ok(mapping),
@@ -40,6 +44,7 @@ pub fn map_tcp_listener(listener: SocketAddr, lease: Duration) -> Result<NatMapp
     Err(errors.join("; "))
 }
 
+#[cfg(feature = "upnp")]
 fn map_upnp(
     local_addr: SocketAddr,
     external_port: u16,

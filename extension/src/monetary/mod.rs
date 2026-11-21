@@ -32,7 +32,7 @@ pub fn execute_transfer_with_shielded_delta<H: CoinHost + ?Sized>(
     outputs: &[(Owner, u64)],
     miner: kernel::crypto::ProgramId,
     miner_fee: u64,
-    shielded_delta: i64,
+    shielded_delta: i128,
 ) -> Result<(), TransferError<H::Error>> {
     let mut input_total = 0u64;
     for id in inputs {
@@ -45,7 +45,11 @@ pub fn execute_transfer_with_shielded_delta<H: CoinHost + ?Sized>(
             .ok_or(TransferError::AmountOverflow)
     })?;
     let (unshielded, shielded) = if shielded_delta < 0 {
-        (shielded_delta.unsigned_abs(), 0)
+        (
+            u64::try_from(shielded_delta.unsigned_abs())
+                .map_err(|_| TransferError::AmountOverflow)?,
+            0,
+        )
     } else {
         (
             0,

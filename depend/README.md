@@ -4,6 +4,11 @@ This directory contains the Rust packages vendored by XPARQ. Dependency paths
 and crates.io overrides are declared centrally in the repository-root
 `Cargo.toml`.
 
+Registry dependencies from the locked workspace graph are vendored in the
+repository-root `vendor/` directory. `.cargo/config.toml` replaces crates.io
+with that directory so workspace builds can run offline; regenerate it with
+`cargo vendor --locked vendor` after updating `Cargo.lock`.
+
 The packages are kept outside the main Cargo workspace and retain their
 original package names. In particular, procedural macros and trait crates such
 as `serde`, `borsh`, and their derive packages cannot be flattened into one

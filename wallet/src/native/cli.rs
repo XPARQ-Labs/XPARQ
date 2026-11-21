@@ -512,7 +512,10 @@ fn interactive_block_explorer() -> Result<(), String> {
         }
         choice => return Err(format!("unknown explorer selection `{choice}`")),
     };
-    print_human_json(&response);
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&response).map_err(|error| error.to_string())?
+    );
     Ok(())
 }
 

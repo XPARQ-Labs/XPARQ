@@ -15,7 +15,7 @@ use crypto::{HashDomain, canonical_bytes, domain};
 pub struct PreparedProgramInvocation {
     pub invocation: crate::program::AuthorizedProgramInvocation,
     pub required_burn: crate::monetary::coin::Zeno,
-    pub(crate) shielded_delta: i64,
+    pub(crate) shielded_delta: i128,
     pub created_state_weight: u64,
     pub(crate) height: u64,
 }

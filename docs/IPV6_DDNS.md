@@ -62,7 +62,8 @@ so IPv6 path MTU discovery can work.
 `--public-addr` is your own reachable address; `--peer` identifies another node.
 `[::]` is a listener address and cannot be advertised as a public endpoint.
 Direct public IPv6 does not require the IPv4 NAT mapping option
-`--nat-traversal`.
+`--nat-traversal`. UPnP gateway support is excluded from default node builds;
+the `upnp` Cargo feature enables it when an operator needs it.
 
 ## Changing IPv6 addresses
 

@@ -81,6 +81,7 @@ pub fn validate_deploy(
 }
 
 /// Quote archival and registry growth burn before the owner signs the payment.
+#[warn(clippy::arithmetic_side_effects)]
 pub fn quote_deploy_burn(
     signed: &AuthorizedDeployProgram,
     height: Height,
@@ -122,8 +123,15 @@ pub fn quote_deploy_burn(
         created_coin_utxos: created_coin_output_count(outputs)
             .map_err(ProgramConsensusError::Burn)
             .map_err(DeployConsensusError::Program)?
-            + u64::from(!fee.is_zero()),
-        consumed_coin_utxos: inputs.len() as u64,
+            .checked_add(u64::from(!fee.is_zero()))
+            .ok_or(DeployConsensusError::Program(ProgramConsensusError::Burn(
+                crate::consensus::BurnError::WeightOverflow,
+            )))?,
+        consumed_coin_utxos: u64::try_from(inputs.len()).map_err(|_| {
+            DeployConsensusError::Program(ProgramConsensusError::Burn(
+                crate::consensus::BurnError::WeightOverflow,
+            ))
+        })?,
         created_state_weight: growth,
     };
     let required_burn = ProtocolBurn::for_program_call(transition, size)
