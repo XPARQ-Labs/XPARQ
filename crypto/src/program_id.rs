@@ -8,10 +8,6 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use serde::{Deserialize, Serialize};
 use std::{fmt, str::FromStr};
 
-pub const ACCOUNT_SALT_SIZE: usize = 16;
-pub type AccountSalt = [u8; ACCOUNT_SALT_SIZE];
-pub const DEFAULT_ACCOUNT_SALT: AccountSalt = [0; ACCOUNT_SALT_SIZE];
-
 pub const PROGRAM_ID_SIZE: usize = HASH_SIZE;
 pub const PROGRAM_ID_STRING_LEN: usize = 2 * PROGRAM_ID_SIZE;
 
@@ -47,33 +43,14 @@ impl ProgramId {
         scheme: AccountSignatureScheme,
         public_key: &[u8],
     ) -> Result<Self, CryptoError> {
-        Self::signature_account_with_salt(scheme, public_key, &DEFAULT_ACCOUNT_SALT)
-    }
-
-    pub fn signature_account_with_salt(
-        scheme: AccountSignatureScheme,
-        public_key: &[u8],
-        salt: &AccountSalt,
-    ) -> Result<Self, CryptoError> {
-        Self::signature_account_with_salt_bytes(scheme, public_key, salt)
-    }
-
-    fn signature_account_with_salt_bytes(
-        scheme: AccountSignatureScheme,
-        public_key: &[u8],
-        salt: &[u8],
-    ) -> Result<Self, CryptoError> {
         if public_key.len() != scheme.public_key_size() {
             return Err(CryptoError::InvalidPublicKeyLength);
         }
-        if salt.len() != ACCOUNT_SALT_SIZE {
-            return Err(CryptoError::InvalidAccountSaltLength);
-        }
-        let mut material = Vec::with_capacity(26 + public_key.len() + ACCOUNT_SALT_SIZE);
-        material.extend_from_slice(b"xparq:signature-policy:v3");
+        let mut material =
+            Vec::with_capacity(b"xparq:signature-policy:v4".len() + 1 + public_key.len());
+        material.extend_from_slice(b"xparq:signature-policy:v4");
         material.push(scheme.id());
         material.extend_from_slice(public_key);
-        material.extend_from_slice(salt);
         Ok(Self(
             domain(HashDomain::ProgramAccount, &material).into_bytes(),
         ))
@@ -117,12 +94,6 @@ impl FromStr for ProgramId {
 pub fn program_id_from_public_key(public_key: &PublicKey) -> Result<ProgramId, CryptoError> {
     ProgramId::signature_account(public_key.scheme(), &public_key.bytes)
 }
-pub fn program_id_from_public_key_with_salt(
-    public_key: &PublicKey,
-    salt: &AccountSalt,
-) -> Result<ProgramId, CryptoError> {
-    ProgramId::signature_account_with_salt(public_key.scheme(), &public_key.bytes, salt)
-}
 pub fn program_id_from_string(value: &str) -> Result<ProgramId, CryptoError> {
     value.parse()
 }
@@ -133,37 +104,6 @@ pub fn program_id_to_string(id: &ProgramId) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn salts_separate_instances_without_changing_the_key() {
-        for scheme in AccountSignatureScheme::ALL {
-            let key = PublicKey {
-                account: scheme,
-                bytes: vec![0xa5; scheme.public_key_size()],
-            };
-            let zero = program_id_from_public_key(&key).unwrap();
-            let a = program_id_from_public_key_with_salt(&key, &[1; 16]).unwrap();
-            let b = program_id_from_public_key_with_salt(&key, &[2; 16]).unwrap();
-            // Independent Python hashlib fixture for a nonzero account salt.
-            let expected = match scheme.id() {
-                1 => "19fc05598653ad2c41c0dd96f0ad3ee85cb960ec6eb0e41c561021fc688f56ee",
-                2 => "531118d75ac767f31cc2570869ba3b117b1dbc5dbc1673925d2c17a2d54fb3f2",
-                3 => "2dce5fe73a594c6f9fbf785b0c1de7d1f5c2fa0409395a869d32c5a836ee1f4e",
-                5 => "149449b035fa76077d796b096fd3711e8a05ff9b6684701fccfbfca649471512",
-                6 => "b91459f59fd27270354525508c4c9b5c2a2893c1a78c2de3629b84c7469dcce3",
-                7 => "3235c330f78390326415ce954f3328fa1ae3fadabdcde9920332996ab1d594a3",
-                _ => unreachable!(),
-            };
-            assert_eq!(a.to_string(), expected);
-            assert_ne!(zero, a);
-            assert_ne!(a, b);
-            assert_ne!(zero, b);
-            assert_eq!(
-                a,
-                ProgramId::signature_account_with_salt(scheme, &key.bytes, &[1; 16]).unwrap()
-            );
-        }
-    }
-
     #[test]
     fn program_ids_have_one_bounded_hex_encoding() {
         let id = ProgramId([0xab; PROGRAM_ID_SIZE]);
@@ -187,12 +127,12 @@ mod tests {
             let id = ProgramId::signature_account(scheme, &bytes).unwrap();
             // Independent Python hashlib SHA3-256 fixtures for the framed preimage.
             let expected = match scheme.id() {
-                1 => "6c7b35c8e65d94a9971d30adb281e64da3cf32bcdba649ef189bd5799ce94b3f",
-                2 => "449140b5157f06158a2950f3c74959f015da3569af72a06438c5f7bc29b9f9ca",
-                3 => "01f2d6d63867c811afc715029124020a061fee4d9c7a8ebf6ae4ba86e6b25ae5",
-                5 => "c78f6b7218350b7369f89947f92406c76abe561bd58bba09a82342f6455d5228",
-                6 => "58291a444180b6ffd429618f2c6e4e07075e3c4a7fa9db73dceb5fbf92e51156",
-                7 => "c9fa61f2cce12fe7a7a68938df03b0c9f4a707287aafb01724292ae2c536a17f",
+                1 => "42e972c6eb601c898173d30dcf21e702b3dc6c832165c63d6efd33ae17e9adab",
+                2 => "52ce750154b1d14b2fe65c7defc9ec9bed7680b1ebb11a6f9b591637e890c194",
+                3 => "b8482ffef5aadf4fdc9ceb5ae4618a5a44f2d36e799f20750f4541a2001f8b92",
+                5 => "05572bd04662be78883ae63cbd0467447d0ee42d51983ca374b85d4c2a3fd089",
+                6 => "bf045123de8f8667851170518fa99593b11a57769cdee83d7c1bbc79fda4dd14",
+                7 => "a2841be089ea56d7382e83165cd8f17362675644d21a82292c516a9af04ee546",
                 _ => unreachable!(),
             };
             assert_eq!(id.to_string(), expected);
@@ -213,5 +153,24 @@ mod tests {
             ids.iter().collect::<std::collections::BTreeSet<_>>().len(),
             ids.len()
         );
+    }
+
+    #[test]
+    fn unsalted_v4_identity_does_not_reuse_legacy_or_zero_padded_preimages() {
+        for scheme in AccountSignatureScheme::ALL {
+            let public_key = vec![0xa5; scheme.public_key_size()];
+            let current = ProgramId::signature_account(scheme, &public_key).unwrap();
+            for policy in [b"xparq:signature-policy:v3", b"xparq:signature-policy:v4"] {
+                let mut padded = policy.to_vec();
+                padded.push(scheme.id());
+                padded.extend_from_slice(&public_key);
+                padded.extend_from_slice(&[0; 16]);
+                assert_ne!(
+                    current,
+                    ProgramId(domain(HashDomain::ProgramAccount, &padded).into_bytes()),
+                    "v4 account identity must not append implicit zero bytes"
+                );
+            }
+        }
     }
 }

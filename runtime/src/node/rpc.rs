@@ -33,7 +33,7 @@ pub(super) fn serve_rpc(path: Option<&str>, listen: &str) -> Result<(), String> 
 pub(super) fn serve_rpc_database(database: PathBuf, listen: &str) -> Result<(), String> {
     load_or_initialize(&database)?;
     let listener = TcpListener::bind(listen).map_err(|error| format!("bind RPC: {error}"))?;
-    println!("rpc: http://{listen}");
+    log_info(format!("rpc: http://{listen}"));
 
     let active = Arc::new(AtomicUsize::new(0));
     let active_by_ip = Arc::new(Mutex::new(std::collections::BTreeMap::new()));
@@ -98,7 +98,7 @@ pub(super) fn serve_rpc_database(database: PathBuf, listen: &str) -> Result<(), 
                     }
                 });
             }
-            Err(error) => eprintln!("node: accept RPC connection: {error}"),
+            Err(error) => log_node(format!("node: accept RPC connection: {error}")),
         }
     }
     Ok(())
@@ -166,6 +166,9 @@ pub(super) fn handle_rpc_connection(database: &Path, stream: &mut TcpStream) -> 
             .map_err(|error| format!("invalid deploy quote: {error}"))?;
         let (ledger, _, _, _) = load_or_initialize_header_snapshot(database)?;
         let height = Height(ledger.tip_height().map_or(0, |h| h.0.saturating_add(1)));
+        ledger
+            .validate_operation_anchor(&BlockOperation::DeployProgram(Box::new(deploy.clone())))
+            .map_err(|error| format!("invalid deploy quote anchor: {error}"))?;
         let (id, burn) = kernel::consensus::quote_deploy_burn(&deploy, height, ledger.state())
             .map_err(|error| format!("invalid deploy quote: {error:?}"))?;
         let chain = kernel::genesis::chain_context().map_err(|error| error.to_string())?;
@@ -192,6 +195,9 @@ pub(super) fn handle_rpc_connection(database: &Path, stream: &mut TcpStream) -> 
             .map_err(|e| format!("invalid quote transaction: {e}"))?;
         let AuthorizedProgramEnvelope::Program(tx) = tx;
         let (ledger, _, _, _) = load_or_initialize_header_snapshot(database)?;
+        ledger
+            .validate_operation_anchor(&BlockOperation::ProgramCall(tx.clone()))
+            .map_err(|error| format!("invalid quote anchor: {error}"))?;
         let chain = kernel::genesis::chain_context().map_err(|e| e.to_string())?;
         let height = ledger.tip_height().map_or(0, |h| h.0.saturating_add(1));
         if !tx
@@ -247,10 +253,6 @@ pub(super) fn handle_rpc_connection(database: &Path, stream: &mut TcpStream) -> 
             }),
         );
     }
-    if method == "POST" && route == "/program/shielded-quote" {
-        let response = shielded_quote_response(database, &request.body)?;
-        return write_http_response(stream, 200, &response);
-    }
     if method != "GET" {
         return Err("unsupported RPC method".into());
     }
@@ -304,7 +306,7 @@ pub(super) fn handle_rpc_connection(database: &Path, stream: &mut TcpStream) -> 
             serde_json::json!({"operations": operations})
         }
         "/fee-policy" => {
-            let emission = expected_next_emission(&ledger, &[])?;
+            let emission = expected_next_emission(&ledger, ProgramId::ZERO, &[])?;
             serde_json::json!({
                 "minimum_fee_rate_zeno_per_byte": MIN_RELAY_FEE_ZENO_PER_BYTE,
                 "state_burn_algorithm": kernel::consensus::STATE_BURN_ALGORITHM,
@@ -546,43 +548,6 @@ pub(super) fn handle_rpc_connection(database: &Path, stream: &mut TcpStream) -> 
     write_http_response(stream, 200, &response)
 }
 
-pub(super) fn shielded_quote_response(
-    database: &Path,
-    body: &[u8],
-) -> Result<serde_json::Value, String> {
-    if body.len() > kernel::program::MAX_PROGRAM_INVOCATION_SIZE {
-        return Err("shielded quote exceeds consensus size limit".into());
-    }
-    let Transaction::Program(tx) = canonical_decode(body)
-        .map_err(|error| format!("invalid shielded quote transaction: {error}"))?;
-    let transaction_size =
-        kernel::crypto::canonical_length(&kernel::operation::BlockOperationRef::ProgramCall(&tx))
-            .map_err(|error| error.to_string())?;
-    let minimum_fee = transaction_size
-        .checked_mul(MIN_RELAY_FEE_ZENO_PER_BYTE)
-        .ok_or("shielded miner fee overflow")?;
-    let quoted_miner_fee = tx.payment.charges.miner_fee.as_zeno();
-    let (ledger, _, _, _) = load_or_initialize_header_snapshot(database)?;
-    let chain = kernel::genesis::chain_context().map_err(|error| error.to_string())?;
-    let height = ledger.tip_height().map_or(0, |h| h.0.saturating_add(1));
-    let funding = kernel::consensus::quote_shielded_xpq_funding(
-        *tx,
-        chain,
-        height,
-        ledger.state(),
-        &extension::SystemApplications,
-    )
-    .map_err(|error| format!("invalid shielded quote: {error:?}"))?;
-    Ok(serde_json::json!({
-        "fee_and_burn": funding.as_zeno(),
-        "protocol_burn": funding.as_zeno().saturating_sub(quoted_miner_fee),
-        "minimum_fee": minimum_fee,
-        "transaction_size": transaction_size,
-        "height": height,
-        "tip_hash": ledger.tip_hash().map(|hash| hex::encode(hash.0)),
-    }))
-}
-
 pub(super) fn read_http_request(stream: &mut impl Read) -> Result<HttpRequest, String> {
     let mut bytes = Vec::new();
     let header_end = loop {
@@ -628,8 +593,13 @@ pub(super) fn read_http_request(stream: &mut impl Read) -> Result<HttpRequest, S
         }
     }
     let content_length = content_length.unwrap_or(0);
-    if content_length > MAX_STORED_TRANSACTION_SIZE {
-        return Err("RPC request body exceeds transaction size limit".into());
+    let body_limit = rpc_request_body_limit(&headers);
+    if content_length > body_limit {
+        return Err(if body_limit == kernel::block::MAX_OPERATION_SIZE {
+            "RPC request body exceeds operation size limit".into()
+        } else {
+            "RPC request body exceeds transaction size limit".into()
+        });
     }
     let total = header_end
         .checked_add(content_length)
@@ -652,6 +622,23 @@ pub(super) fn read_http_request(stream: &mut impl Read) -> Result<HttpRequest, S
         headers,
         body: bytes[header_end..].to_vec(),
     })
+}
+
+fn rpc_request_body_limit(headers: &str) -> usize {
+    let Some(request_line) = headers.lines().next() else {
+        return MAX_STORED_TRANSACTION_SIZE;
+    };
+    let mut parts = request_line.split_whitespace();
+    if parts.next() == Some("POST")
+        && matches!(
+            parts.next(),
+            Some("/program/deploy" | "/program/deploy/quote")
+        )
+    {
+        kernel::block::MAX_OPERATION_SIZE
+    } else {
+        MAX_STORED_TRANSACTION_SIZE
+    }
 }
 
 pub(super) fn write_http_response(

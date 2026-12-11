@@ -46,14 +46,14 @@ To produce signed hex without submitting the deployment:
 ```
 
 `--offline` mode still requires RPC for quotes and funding selection.
-Set `WALLET_BIN` if the executable is in another location. Relative bytecode
+Set `NODE_BIN` if the executable is in another location. Relative bytecode
 and wallet paths are resolved from the directory where the script is invoked.
 
 Bytecode format: [XPVM](../docs/XPVM.md).
 Call a confirmed deployment with:
 
 ```bash
-./target/release/wallet program-call --program-id PROGRAM_ID --wallet "$WALLET_FILE" --rpc "$RPC_ADDR"
+./target/release/node program-call --program-id PROGRAM_ID --wallet "$WALLET_FILE" --rpc "$RPC_ADDR"
 ```
 
 ## Persistent counter

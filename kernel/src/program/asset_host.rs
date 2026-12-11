@@ -126,15 +126,13 @@ mod tests {
         let owner = Owner::Program(ProgramId([33; 32]));
         let register = AssetCall::Register(Register {
             name: "Host".into(),
+            decimals: 0,
             max_supply: Unit::from_units(100),
             initial_mint: Unit::from_units(10),
             mint_authority: owner,
             nonce: 1,
         });
-        let context = ExecutionContext {
-            actor: owner,
-            commitment: [1; 32],
-        };
+        let context = ExecutionContext { actor: owner };
         let mut state = AssetState::default();
         for mode in [Mode::Error, Mode::Twice, Mode::Missing] {
             assert!(execute_asset(&Executor(mode), &mut state, &register, context).is_err());
@@ -165,10 +163,7 @@ mod tests {
                 &Executor(Mode::Error),
                 &mut state,
                 &mint,
-                ExecutionContext {
-                    actor: owner,
-                    commitment: [2; 32]
-                }
+                ExecutionContext { actor: owner }
             )
             .is_err()
         );

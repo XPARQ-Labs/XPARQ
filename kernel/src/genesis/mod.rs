@@ -8,10 +8,12 @@ use crate::{
     common::Nonce,
     consensus::{
         BLOCK_EMISSION_START, COIN_UTXO_STATE_WEIGHT, DIFFICULTY_ALGORITHM, EMISSION_INTERVAL,
-        EMISSION_RISING_STEPS, EMPTY_BLOCK_ARCHIVAL_BYTES, FOTE_ACTIVATION_HEIGHT, POW_ALGORITHM,
-        POW_ARGON2_ITERATIONS, POW_ARGON2_LANES, POW_ARGON2_MEMORY_KIB, STATE_BURN_ALGORITHM,
-        STATE_BURN_RATE_ZENO_PER_BYTE, TAIL_BLOCK_EMISSION, TARGET_BITS_START,
-        WBDA_HIGH_UTILIZATION_PPM, WBDA_LOW_UTILIZATION_PPM, WBDA_TARGET_BLOCK_WEIGHT, WBDA_WINDOW,
+        EMISSION_RISING_STEPS, EMPTY_BLOCK_ARCHIVAL_BYTES, FOTE_ACTIVATION_HEIGHT,
+        MAX_LIVE_COIN_SUPPLY, POW_ALGORITHM, POW_RANDOMX_CONFIG_ID, POW_RANDOMX_CONFIG_SHA256,
+        POW_RANDOMX_EPOCH_BLOCKS, POW_RANDOMX_KEY_DOMAIN, POW_RANDOMX_KEY_LAG,
+        POW_RANDOMX_KEY_RULE, STATE_BURN_ALGORITHM, STATE_BURN_RATE_ZENO_PER_BYTE,
+        TAIL_BLOCK_EMISSION, TARGET_BITS_START, WBDA_HIGH_UTILIZATION_PPM,
+        WBDA_LOW_UTILIZATION_PPM, WBDA_TARGET_BLOCK_WEIGHT, WBDA_WINDOW,
     },
     ledger::{Ledger, LedgerError},
     monetary::coin::CoinContract,
@@ -31,8 +33,8 @@ pub const GENESIS_NONCE: u64 = 4;
 
 #[cfg(feature = "mainnet")]
 pub const EXPECTED_GENESIS_HASH: BlockHash = BlockHash([
-    0xd4, 0x09, 0x63, 0xc3, 0x68, 0x81, 0x4a, 0xb2, 0x23, 0x10, 0x57, 0xea, 0xc0, 0x4c, 0xe2, 0xa9,
-    0xbb, 0x78, 0x24, 0xac, 0xb9, 0xf6, 0xba, 0x91, 0xed, 0x77, 0xe8, 0x83, 0xb3, 0xea, 0xbc, 0xc5,
+    0xb2, 0x8d, 0x75, 0x3a, 0x2f, 0x91, 0x9f, 0x67, 0x1c, 0x48, 0x4f, 0xeb, 0x3b, 0x0d, 0xc0, 0xd2,
+    0x8b, 0x09, 0xfe, 0x7c, 0x0d, 0x2c, 0x65, 0xc2, 0xf5, 0xdc, 0xf4, 0x23, 0x47, 0xe5, 0xa1, 0x74,
 ]);
 
 // -----------------------------------------------------------------------------
@@ -44,8 +46,8 @@ pub const GENESIS_NONCE: u64 = 5;
 
 #[cfg(feature = "testnet")]
 pub const EXPECTED_GENESIS_HASH: BlockHash = BlockHash([
-    0xed, 0x1b, 0x1e, 0x5d, 0x6d, 0x0b, 0x34, 0xd2, 0x58, 0xb9, 0x25, 0x18, 0x66, 0x51, 0x63, 0xc1,
-    0xb1, 0x23, 0xb8, 0xc7, 0xdb, 0x33, 0x4a, 0x8d, 0x0b, 0x3b, 0x81, 0x3e, 0xcb, 0x21, 0xa2, 0x44,
+    0xd0, 0x74, 0xbb, 0xa5, 0x4c, 0xea, 0x87, 0x1d, 0x41, 0xb0, 0x92, 0xc3, 0xdf, 0x88, 0xd1, 0xc6,
+    0x36, 0x12, 0x27, 0x4b, 0x5f, 0x1b, 0x83, 0xed, 0xb8, 0xd6, 0x5b, 0x38, 0x39, 0xc0, 0x7b, 0x1c,
 ]);
 
 // -----------------------------------------------------------------------------
@@ -57,8 +59,8 @@ pub const GENESIS_NONCE: u64 = 6;
 
 #[cfg(feature = "devnet")]
 pub const EXPECTED_GENESIS_HASH: BlockHash = BlockHash([
-    0x15, 0xae, 0x31, 0x7b, 0x08, 0xe1, 0xa1, 0x73, 0x91, 0xd1, 0x8d, 0x48, 0x1e, 0xc0, 0x0d, 0x3d,
-    0x84, 0xbf, 0x4e, 0x1c, 0xfa, 0x82, 0xa7, 0x8a, 0xef, 0xda, 0x80, 0x6d, 0x8a, 0x7a, 0x6a, 0x54,
+    0xfa, 0x1a, 0xd2, 0xe4, 0xda, 0x71, 0xc5, 0xaf, 0xe7, 0x0c, 0x2c, 0x99, 0x10, 0x4b, 0xcc, 0x91,
+    0x94, 0x1d, 0x2f, 0x5a, 0x3c, 0x17, 0x08, 0x76, 0xf7, 0xcb, 0x3a, 0xe0, 0x20, 0xbd, 0x6c, 0x4d,
 ]);
 
 // -----------------------------------------------------------------------------
@@ -67,7 +69,7 @@ pub const EXPECTED_GENESIS_HASH: BlockHash = BlockHash([
 
 /// Incremented whenever a consensus-critical field in [`ChainSpecIdentity`]
 /// changes.
-pub const CHAIN_SPEC_VERSION: u32 = 7;
+pub const CHAIN_SPEC_VERSION: u32 = 13;
 
 #[derive(BorshSerialize)]
 struct ChainSpecIdentity<'a, const VM_LIMITS: usize> {
@@ -78,9 +80,12 @@ struct ChainSpecIdentity<'a, const VM_LIMITS: usize> {
 
     // Proof of work
     pow_algorithm: &'a str,
-    pow_memory_kib: u32,
-    pow_iterations: u32,
-    pow_lanes: u32,
+    pow_configuration: &'a str,
+    pow_configuration_sha256: &'a str,
+    pow_key_epoch_blocks: u64,
+    pow_key_lag: u64,
+    pow_key_rule: &'a str,
+    pow_key_domain: &'a [u8],
 
     target_algorithm: &'a str,
     genesis_target_bits: u32,
@@ -98,6 +103,8 @@ struct ChainSpecIdentity<'a, const VM_LIMITS: usize> {
     tail_block_emission: u64,
     fote_activation_height: u64,
     tail_emission_rule: &'a str,
+    max_live_coin_supply_zeno: u64,
+    live_supply_cap_rule: &'a str,
 
     // Protocol burn
     state_burn_algorithm: &'a str,
@@ -116,12 +123,9 @@ struct ChainSpecIdentity<'a, const VM_LIMITS: usize> {
     hash_size: u32,
 
     // Native protocol identity
-    shielded_enabled: bool,
-    shielded_protocol_version: u8,
-    shielded_circuit: [u8; HASH_SIZE],
-    shielded_parameters: &'a str,
     native_coin_contract: [u8; HASH_SIZE],
     extension_asset_program: &'a str,
+    asset_decimals: [u8; 2],
     transaction_format: &'a str,
     ownership_model: &'a str,
     account_signature_schemes: [u8; 6],
@@ -153,7 +157,7 @@ struct ChainSpecIdentity<'a, const VM_LIMITS: usize> {
 pub fn chain_spec_hash() -> Result<Hash, GenesisError> {
     let identity = chain_spec_identity(
         CHAIN_SPEC_VERSION,
-        "xpvm-v1-v2-v3-v4-typed-applications-metered-calls-asset-multioutput-v2",
+        "xpvm-v1-v2-v3-v4-typed-applications-metered-calls-asset-multioutput-decimals-v3",
         [
             crate::program::vm_app::MAX_DATA_BYTES as u64,
             crate::program::vm_app::MAX_KEY_BYTES as u64,
@@ -187,9 +191,12 @@ fn chain_spec_identity<const VM_LIMITS: usize>(
 
         // Proof of work
         pow_algorithm: POW_ALGORITHM,
-        pow_memory_kib: POW_ARGON2_MEMORY_KIB,
-        pow_iterations: POW_ARGON2_ITERATIONS,
-        pow_lanes: POW_ARGON2_LANES,
+        pow_configuration: POW_RANDOMX_CONFIG_ID,
+        pow_configuration_sha256: POW_RANDOMX_CONFIG_SHA256,
+        pow_key_epoch_blocks: POW_RANDOMX_EPOCH_BLOCKS,
+        pow_key_lag: POW_RANDOMX_KEY_LAG,
+        pow_key_rule: POW_RANDOMX_KEY_RULE,
+        pow_key_domain: POW_RANDOMX_KEY_DOMAIN,
 
         // Difficulty / WBDA
         target_algorithm: DIFFICULTY_ALGORITHM,
@@ -208,6 +215,8 @@ fn chain_spec_identity<const VM_LIMITS: usize>(
         tail_block_emission: TAIL_BLOCK_EMISSION,
         fote_activation_height: FOTE_ACTIVATION_HEIGHT,
         tail_emission_rule: "fee-offset-net-tail-v1",
+        max_live_coin_supply_zeno: MAX_LIVE_COIN_SUPPLY.as_zeno(),
+        live_supply_cap_rule: "native-mined-minus-burned-checked-post-operation-burn-cap-clamp-miner-burn-floor-v1",
 
         // Protocol burn
         state_burn_algorithm: STATE_BURN_ALGORITHM,
@@ -225,19 +234,18 @@ fn chain_spec_identity<const VM_LIMITS: usize>(
         program_id_encoding: "program-id-32-byte-hex-64",
         hash_size: HASH_SIZE as u32,
 
-        // Builds that cannot verify shielded proofs have a different network identity.
-        shielded_enabled: cfg!(feature = "shielded"),
-        shielded_protocol_version: crate::shielded::SHIELDED_TRANSACTION_VERSION,
-        shielded_circuit: crate::shielded::SHIELDED_CIRCUIT_FINGERPRINT,
-        shielded_parameters: "halo2-ipa-vesta-k15-pallas-poseidon-p128pow5t3-depth48-asset-limbs128-note-encryption-v1",
         native_coin_contract: CoinContract::derive().into_bytes(),
-        extension_asset_program: "xparq-unified-monetary-program-v1",
-        transaction_format: "program-id-salt16-monetary-shielded-v1-nested-xpq-fee",
+        extension_asset_program: "xparq-unified-monetary-program-asset-decimals-v2",
+        asset_decimals: [
+            crate::monetary::asset::ASSET_DECIMALS,
+            crate::monetary::asset::MAX_ASSET_DECIMALS,
+        ],
+        transaction_format: "program-id-unsalted-signature-v4-monetary-v3-sequence-u64-anchor32",
         account_signature_schemes: crypto::AccountSignatureScheme::ALL.map(|s| s.id()),
         slh_signature_profile: "fips205-pure-shake-s-empty-context-deterministic-wallet-seed32-shake256-XPARQ_SLH_DSA_KEYGEN_V1-scheme-seed",
-        ownership_model: "program-only-tag0-signature-policy-v3-scheme-key-salt16",
-        monetary_call_format: "route0-transfer1-create2-mint3-burn4-shielded5-currency0coin1asset-denycoinburn-legacyassetroute1",
-        application_state_format: "program-owned-coin-asset-share32-kv-shielded-per-asset-pools-v1",
+        ownership_model: "program-only-tag0-signature-policy-v4-scheme-key-unsalted",
+        monetary_call_format: "route0-transfer1-create2-name-decimals-u8-mint3-burn4-currency0coin1asset-denycoinburn-legacyassetroute1",
+        application_state_format: "program-owned-coin-asset-separate-global-u64-counters-header-anchor-v3",
         vm_bytecode_format,
         max_vm_code_size: crate::program::MAX_PROGRAM_CODE_SIZE as u64,
         max_vm_stack_items: crate::program::vm::MAX_STACK_ITEMS,
@@ -259,16 +267,16 @@ fn chain_spec_identity<const VM_LIMITS: usize>(
     }
 }
 
-#[cfg(all(test, feature = "mainnet", feature = "shielded"))]
+#[cfg(all(test, feature = "mainnet"))]
 mod phase3_chain_spec_tests {
     #[test]
-    fn bounded_work_rules_have_frozen_mainnet_chain_spec_identity() {
-        assert_eq!(super::CHAIN_SPEC_VERSION, 7);
+    fn randomx_key_schedule_has_frozen_mainnet_chain_spec_identity() {
+        assert_eq!(super::CHAIN_SPEC_VERSION, 13);
         assert_eq!(
             super::chain_spec_hash().unwrap().into_bytes(),
             [
-                248, 215, 30, 126, 68, 72, 254, 153, 182, 33, 17, 24, 93, 103, 40, 192, 190, 231,
-                25, 143, 53, 243, 81, 32, 199, 26, 27, 33, 102, 191, 56, 177
+                65, 87, 5, 183, 73, 240, 137, 198, 33, 139, 104, 122, 32, 79, 22, 84, 33, 4, 154,
+                88, 224, 122, 113, 25, 223, 177, 187, 118, 85, 65, 87, 29,
             ]
         );
     }

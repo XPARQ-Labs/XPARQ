@@ -13,9 +13,10 @@ const BORSH_OPTION_TAG_BYTES: usize = 1;
 const BORSH_OWNER_TAG_BYTES: usize = 1;
 const BORSH_VEC_LENGTH_BYTES: usize = BORSH_U32_BYTES;
 
-// Header: previous_hash + merkle_root + state_root (three 32-byte hashes),
-// target_bits + block_weight (two u32s), and nonce (u64).
-const BLOCK_HEADER_ARCHIVAL_BYTES: usize = 3 * HASH_SIZE + 2 * BORSH_U32_BYTES + BORSH_U64_BYTES;
+// Header: previous_hash + pow_key + merkle_root + state_root (four 32-byte hashes),
+// two allocation counters, target_bits + block_weight (two u32s), and nonce (u64).
+const BLOCK_HEADER_ARCHIVAL_BYTES: usize =
+    4 * HASH_SIZE + 2 * BORSH_U32_BYTES + 3 * BORSH_U64_BYTES;
 const BLOCK_HEIGHT_ARCHIVAL_BYTES: usize = BORSH_U64_BYTES;
 const BLOCK_EMISSION_ARCHIVAL_BYTES: usize =
     BORSH_OPTION_TAG_BYTES + PROGRAM_ID_SIZE + BORSH_U64_BYTES;

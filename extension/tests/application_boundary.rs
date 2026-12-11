@@ -32,7 +32,7 @@ fn funded() -> LedgerState {
     let owner = program_id_from_public_key(&seed().public_key()).unwrap();
     let amount = Zeno::from_zeno(10_000_000);
     let coins = std::collections::BTreeMap::from([(
-        CoinShare::from_bytes([1; 32]),
+        CoinShare::from_sequence(1),
         CoinUtxo {
             owner: kernel::common::Owner::Program(owner),
             amount,
@@ -41,18 +41,13 @@ fn funded() -> LedgerState {
     let state = LedgerState::default();
     canonical_decode(
         &canonical_bytes(&(
-            (coins, amount),
+            (coins, amount, 2u64),
             kernel::ledger::CoinRecord {
                 total_mined: amount,
                 total_burned: Zeno::ZERO,
             },
             state.programs(),
             state.extensions(),
-            kernel::shielded::ShieldedPoolState::default(),
-            std::collections::BTreeMap::<
-                kernel::monetary::asset::AssetContract,
-                kernel::shielded::ShieldedPoolState,
-            >::new(),
         ))
         .unwrap(),
     )
@@ -86,7 +81,6 @@ fn invocation(state: &LedgerState, call: ProgramCall) -> AuthorizedProgramInvoca
             call: call.clone(),
             payment,
             authorization: AccountAuthorization {
-                salt: [0; 16],
                 public_key: seed.public_key(),
                 signature: seed.sign(commitment.as_bytes()),
             },
@@ -172,6 +166,7 @@ fn register_call() -> ProgramCall {
         opcode: AssetOpcode::Register as u8,
         payload: canonical_bytes(&Register {
             name: "BOUNDARY".into(),
+            decimals: 0,
             max_supply: Unit::from_units(100),
             initial_mint: Unit::from_units(10),
             mint_authority: kernel::common::Owner::Program(owner),
@@ -256,7 +251,7 @@ fn tampered_authorizations_and_payments_leave_the_complete_state_unchanged() {
     changed.payment.inputs.push(changed.payment.inputs[0]);
     variants.push((changed, chain));
     let mut changed = tx.clone();
-    changed.payment.inputs[0] = CoinShare::from_bytes([9; 32]);
+    changed.payment.inputs[0] = CoinShare::from_sequence(9);
     variants.push((changed, chain));
     let mut changed = tx.clone();
     changed.payment.outputs[0].amount = Zeno::ZERO;
@@ -283,7 +278,6 @@ fn tampered_authorizations_and_payments_leave_the_complete_state_unchanged() {
         program_invocation_commitment(changed.signer, &changed.call, &changed.payment, chain)
             .unwrap();
     changed.authorization = AccountAuthorization {
-        salt: [0; 16],
         public_key: attacker.public_key(),
         signature: attacker.sign(commitment.as_bytes()),
     };
@@ -415,7 +409,6 @@ fn extension_register_and_mint_use_kernel_supply_and_ownership_checks() {
         call: stale,
         payment,
         authorization: AccountAuthorization {
-            salt: [0; 16],
             public_key: seed.public_key(),
             signature: seed.sign(commitment.as_bytes()),
         },

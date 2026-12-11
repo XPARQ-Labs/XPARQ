@@ -9,11 +9,15 @@ mod tests;
 
 pub const BLOCK_EMISSION_START: u64 = 156_250_000; // 1.562500 XPQ
 pub const MAX_BLOCK_EMISSION: u64 = 5_000_000_000; // 50 XPQ
-pub const TAIL_BLOCK_EMISSION: u64 = 78_125_000; // 0.781250 XPQ
+pub const TAIL_BLOCK_EMISSION: u64 = 39_062_500; // 0.390625 XPQ
 pub const EMISSION_RISING_STEPS: u64 = 5;
-pub const EMISSION_HALVINGS_TO_TAIL: u64 = 6;
+pub const EMISSION_HALVINGS_TO_TAIL: u64 = 7;
 
 pub const EMISSION_INTERVAL: u64 = 100_000;
+
+/// Maximum native XPQ live supply (100,000,000 XPQ at eight decimals).
+/// Asset `max_supply` values are independent of this protocol-wide limit.
+pub const MAX_LIVE_COIN_SUPPLY: Zeno = Zeno::from_zeno(10_000_000_000_000_000);
 
 /// First block whose scheduled gross subsidy is the permanent tail amount.
 pub const FOTE_ACTIVATION_HEIGHT: u64 =
@@ -98,6 +102,7 @@ pub enum EmissionError {
     MissingEmission,
     InvalidSubsidy,
     ArithmeticOverflow,
+    SupplyAboveCap,
     Serialization,
 }
 
@@ -107,6 +112,7 @@ impl fmt::Display for EmissionError {
             Self::MissingEmission => f.write_str("block emission is missing"),
             Self::InvalidSubsidy => f.write_str("block emission subsidy is invalid"),
             Self::ArithmeticOverflow => f.write_str("block emission arithmetic overflow"),
+            Self::SupplyAboveCap => f.write_str("live coin supply exceeds its maximum"),
             Self::Serialization => f.write_str("emission encoding failed"),
         }
     }
@@ -136,9 +142,9 @@ pub fn emission_origin(block: &Block) -> Result<Hash, EmissionError> {
 pub(crate) fn authorize_emission(block: &Block) -> Result<ValidatedEmission, EmissionError> {
     let emission = block.emission().ok_or(EmissionError::MissingEmission)?;
 
-    let expected = expected_emission_for_operations(block.height(), block.operations())?;
+    let maximum = expected_emission_for_operations(block.height(), block.operations())?;
 
-    if emission.subsidy != expected {
+    if emission.subsidy > maximum || emission.subsidy < MINER_PROTOCOL_BURN {
         return Err(EmissionError::InvalidSubsidy);
     }
 
@@ -158,6 +164,47 @@ pub(crate) fn authorize_emission(block: &Block) -> Result<ValidatedEmission, Emi
         protocol_burn,
         origin,
     })
+}
+
+/// Calculates the exact gross subsidy after FOTE and the live-supply clamp.
+/// `operation_burn` excludes miner fees and the fixed miner protocol burn.
+pub fn expected_capped_emission(
+    height: Height,
+    operations: &[BlockOperation],
+    supply_before: Zeno,
+    operation_burn: Zeno,
+) -> Result<Zeno, EmissionError> {
+    if supply_before > MAX_LIVE_COIN_SUPPLY {
+        return Err(EmissionError::SupplyAboveCap);
+    }
+
+    let normal = expected_emission_for_operations(height, operations)?;
+    if height.0 == 0 {
+        return Ok(Zeno::ZERO);
+    }
+    if normal < MINER_PROTOCOL_BURN {
+        return Err(EmissionError::InvalidSubsidy);
+    }
+
+    let total_burn = MINER_PROTOCOL_BURN
+        .checked_add(operation_burn)
+        .ok_or(EmissionError::ArithmeticOverflow)?;
+    let headroom = MAX_LIVE_COIN_SUPPLY
+        .checked_sub(supply_before)
+        .ok_or(EmissionError::SupplyAboveCap)?;
+    let maximum_subsidy = headroom
+        .checked_add(total_burn)
+        .ok_or(EmissionError::ArithmeticOverflow)?;
+    let subsidy = normal.min(maximum_subsidy);
+
+    let supply_after = supply_before
+        .checked_add(subsidy)
+        .and_then(|supply| supply.checked_sub(total_burn))
+        .ok_or(EmissionError::ArithmeticOverflow)?;
+    if supply_after > MAX_LIVE_COIN_SUPPLY {
+        return Err(EmissionError::SupplyAboveCap);
+    }
+    Ok(subsidy)
 }
 
 /// Calculates the canonical block subsidy from its operations.

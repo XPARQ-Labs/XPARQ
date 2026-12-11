@@ -13,6 +13,12 @@ use kernel::{
 };
 
 fn signed_program(rpc: &str, owner: &AccountWallet, instruction: &AssetCall) -> Transaction {
+    let anchor = kernel::crypto::BlockHash(
+        hex::decode(status(rpc).unwrap()["tip_hash"].as_str().unwrap())
+            .unwrap()
+            .try_into()
+            .unwrap(),
+    );
     let (opcode, payload) = match instruction {
         AssetCall::Register(call) => (AssetOpcode::Register, borsh::to_vec(call).unwrap()),
         AssetCall::Mint(call) => (AssetOpcode::Mint, borsh::to_vec(call).unwrap()),
@@ -59,7 +65,8 @@ fn signed_program(rpc: &str, owner: &AccountWallet, instruction: &AssetCall) -> 
             )],
             CoinCharges::new(Zeno::from_zeno(fee)),
         )
-        .unwrap();
+        .unwrap()
+        .with_anchor(anchor);
         let transaction = AuthorizedProgramEnvelope::Program(Box::new(
             owner.sign_program_call(call.clone(), payment).unwrap(),
         ));
@@ -132,6 +139,7 @@ fn program_lifecycle_gossips_across_three_nodes_and_rolls_back_on_reorg() {
         let instruction = if step == 0 {
             AssetCall::Register(Register {
                 name: "GOSSIPPROGRAM".into(),
+                decimals: 0,
                 max_supply: Unit::from_units(100),
                 initial_mint: Unit::from_units(40),
                 mint_authority: kernel::common::Owner::Program(owner.program_id),

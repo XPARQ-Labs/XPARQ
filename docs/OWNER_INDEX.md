@@ -24,9 +24,11 @@ data without trusting serialized index contents. Clones share each index and its
 nested share-ID maps use structurally shared trees; writes detach affected paths,
 leaving other state copies unchanged without copying a large owner's full ID set.
 
-Canonical ledger, snapshot and transaction bytes, state roots, burn weights,
-chain-spec version and database schema are unchanged. Existing compatible
-databases do not need migration for this index change.
+Owner indexes remain derived data. The separate sequential-ID revision uses
+8-byte IDs and persists each namespace counter alongside its primary map. Coin
+and asset counter values are part of canonical state and are restored by rollback.
+That revision changes canonical encoding, chain-spec identity and database schema;
+see [sequential share IDs](PROGRAM_CALL.md#sequential-share-identifiers).
 
 ## Consumers and ordering
 
@@ -47,8 +49,8 @@ including their existing funds and newly received outputs.
 Coin model tests compare indexed results with full scans across multiple owners
 after generated insert/consume sequences. Asset model tests compare both index
 levels with primary maps through registration, mint, transfer, burn and rollback,
-including multiple owners/assets and deletion of the last share. Both assert the
-historical map-only encoding and exact index reconstruction on decode. VM tests
+including multiple owners/assets and deletion of the last share. Both verify counter-preserving canonical encoding and exact index reconstruction
+on decode. VM tests
 cover transfers to programs accessed before or after receipt, and full rollback.
 Frozen consensus vectors and existing network/snapshot tests provide additional
 compatibility coverage.

@@ -152,7 +152,7 @@ correct, candidates are isolated, and legacy ID/operation ID separation is check
 Workspace mining, gossip, snapshot recovery and reorg tests verify integration.
 
 
-The recorded benchmarks above predate the chain-spec 7 salted-account reset.
-Current authorization proofs carry a 16-byte salt; rerunning the benchmarks
-therefore reports larger encoded transaction sizes. The cache/counting mechanisms
-and benchmark scopes are unchanged.
+The recorded benchmarks above predate subsequent account-identity resets and
+the current salt-free signature-policy v4. Rerun them to measure current encoded
+transaction sizes; the historical tables do not establish those sizes. The
+cache/counting mechanisms and benchmark scopes are unchanged.

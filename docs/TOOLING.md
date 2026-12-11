@@ -26,6 +26,21 @@ supplied locally, but distributed binaries must match their intended CPUs.
 `rustfmt.toml` configures edition 2024 and a maximum line width of 100. Vendored
 crates may have their own formatting configuration.
 
+## Native RandomX build
+
+The pinned `randomx-rs` dependency and its bundled RandomX source are vendored
+under `depend/randomx`. Building the node also requires CMake, a C compiler and
+a C++ compiler. On Debian/Ubuntu, install `build-essential` and `cmake`. Native
+RandomX uses a portable CPU target; its runtime execution flags select available
+CPU optimizations without changing consensus hash outputs.
+
+PoW parameters and the RandomX key schedule are fixed in the chain specification.
+Mining always uses a full dataset shared across workers; verification, header
+synchronization and replay automatically use light contexts. There is no mining
+mode selector or light-mining fallback. `XPARQ_MINING_THREADS` controls the number
+of mining workers. See [RandomX](RANDOMX.md) for memory costs and the incompatible
+chain-spec 10 revision.
+
 ## Dependency policy
 
 Install cargo-deny and run checks from the repository root:

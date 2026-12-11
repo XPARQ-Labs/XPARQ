@@ -13,10 +13,22 @@ use std::collections::BTreeMap;
 impl BorshDeserialize for AssetState {
     fn deserialize_reader<R: std::io::Read>(reader: &mut R) -> std::io::Result<Self> {
         let records = BTreeMap::deserialize_reader(reader)?;
-        let shares = BTreeMap::deserialize_reader(reader)?;
+        let shares: BTreeMap<Share, AssetShare> = BTreeMap::deserialize_reader(reader)?;
+        let next_share_id = u64::deserialize_reader(reader)?;
+        if next_share_id == 0
+            || shares
+                .keys()
+                .any(|id| id.sequence() == 0 || id.sequence() >= next_share_id)
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "invalid asset share sequence",
+            ));
+        }
         let mut state = Self {
             records: records.into(),
             shares: shares.into(),
+            next_share_id,
             by_owner: StateMap::default(),
             owner_asset_balances: StateMap::default(),
             asset_roles: StateMap::default(),
@@ -32,13 +44,14 @@ impl AssetState {
         let Self {
             records,
             shares,
+            next_share_id,
             by_owner: _,
             owner_asset_balances: _,
             asset_roles: _,
             supply_cache: _,
         } = self;
         let width = crypto::canonical_length(&(
-            Share::from_bytes([0; crypto::HASH_SIZE]),
+            Share::new(0),
             AssetShare::new(
                 AssetContract::from_bytes([0; HASH_SIZE]),
                 Unit::ZERO,
@@ -47,6 +60,7 @@ impl AssetState {
         ))?;
         crypto::canonical_length(records)?
             .checked_add(crypto::canonical_fixed_map_length(shares.len(), width)?)
+            .and_then(|len| len.checked_add(core::mem::size_of_val(next_share_id) as u64))
             .ok_or(crypto::CodecError::EncodeFailed)
     }
 
@@ -54,11 +68,14 @@ impl AssetState {
         let Self {
             records,
             shares,
+            next_share_id,
             by_owner: _,
             owner_asset_balances: _,
             asset_roles: _,
             supply_cache: _,
         } = self;
-        records.shares_root(&other.records) && shares.shares_root(&other.shares)
+        records.shares_root(&other.records)
+            && shares.shares_root(&other.shares)
+            && *next_share_id == other.next_share_id
     }
 }

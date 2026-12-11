@@ -17,7 +17,7 @@ should own the vault:
 
 ```bash
 python3 examples/vault/build.py --output /tmp/vault.xpvm
-./target/release/wallet program-deploy \
+./target/release/node program-deploy \
   --code /tmp/vault.xpvm \
   --nonce 1 \
   --wallet wallet.json \
@@ -31,14 +31,14 @@ the vault.
 
 ## Transfer XPQ to yourself
 
-Get the owner's 64-character Program ID with `wallet program-id`, then use it as
+Get the owner's 64-character Program ID with `node program-id`, then use it as
 the recipient. The amount is in zeno (1 XPQ = 100,000,000 zeno):
 
 ```bash
 OWNER_ID=YOUR_WALLET_PROGRAM_ID
 DATA=$(python3 examples/vault/call.py coin \
   --recipient-hex "$OWNER_ID" --amount 100000000)
-./target/release/wallet program-call \
+./target/release/node program-call \
   --program-id VAULT_PROGRAM_ID --data "$DATA" \
   --wallet wallet.json --rpc 127.0.0.1:26666
 ```
@@ -55,7 +55,7 @@ the recipient Program ID:
 ```bash
 DATA=$(python3 examples/vault/call.py asset \
   --asset-id ASSET_ID --recipient-hex RECIPIENT_PROGRAM_ID --amount 250)
-./target/release/wallet program-call \
+./target/release/node program-call \
   --program-id VAULT_PROGRAM_ID --data "$DATA" \
   --wallet wallet.json --rpc 127.0.0.1:26666
 ```
@@ -64,7 +64,7 @@ To claim the asset to yourself, use your wallet's Program ID as the recipient.
 Inspect the vault's available balances with:
 
 ```bash
-./target/release/wallet program-account --program-id VAULT_PROGRAM_ID \
+./target/release/node program-account --program-id VAULT_PROGRAM_ID \
   --rpc 127.0.0.1:26666
 ```
 

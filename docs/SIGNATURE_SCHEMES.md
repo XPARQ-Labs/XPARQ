@@ -1,6 +1,6 @@
 # Account signature schemes
 
-The root signature authorization policy accepts these schemes in chain-spec 7:
+The root signature authorization policy accepts these schemes in chain-spec 9:
 
 | Protocol ID | Wallet name | Public key bytes | Signature bytes |
 | --- | --- | ---: | ---: |
@@ -22,10 +22,10 @@ explicitly committed to the chain-spec, separate from candidate upgrade plans.
 The default remains ML-DSA44. Custom VM program IDs use the existing derivation.
 
 Program identity is
-`H(policy || scheme || canonical_public_key || salt_16)`, using the signature
-policy v3 SHA3-256 domain and length framing. Authorization proofs carry exactly
-the same 16-byte salt. An SLH proof must match its scheme, exact lengths, public
-key, salt, signer ProgramId
+`H("xparq:signature-policy:v4" || scheme_id_u8 || canonical_public_key)`, using
+the ProgramAccount SHA3-256 hash domain and length framing. There is no salt or
+padding. Authorization proofs contain only public key and signature. An SLH proof
+must match its scheme, exact lengths, public key, signer ProgramId
 and transaction commitment. Changing the owner or scheme cannot give access to
 another program's UTXO. Signing still uses the normal root policy;
 this does not add a VM opcode to verify arbitrary signature algorithms.
@@ -45,13 +45,16 @@ global key cache or serialization of the prepared key. Seed buffers and typed
 signing keys are zeroized when the wallet is dropped. Seed
 expansion cannot increase the entropy of a mnemonic; use 24 words for the higher
 security levels. New wallets default to 24 words for every scheme in CLI and interactive mode.
-Existing wallet file version 2 remains readable; selecting a different signature
-scheme derives a different identity and does not migrate funds.
+Wallet file version 3 is required; older wallet files are rejected without
+conversion. Each mnemonic and signature scheme derives one current ProgramId.
+Restoring into a new wallet path recovers signing keys, but does not recreate an
+old salted ID or migrate funds. Selecting a different signature scheme also
+derives a different identity.
 
 Example:
 
 ```sh
-./target/release/wallet new --wallet slh-wallet.json --account slhdsa-shake128s --words 24
+./target/release/node new --wallet slh-wallet.json --account slhdsa-shake128s --words 24
 ```
 
 Fees and archival burn continue to use actual canonical transaction bytes, so
@@ -61,9 +64,11 @@ optimize the crypto/hash packages to keep wallet operations practical. Fee
 convergence can still produce multiple signatures; it reuses the prepared key.
 The cache changes no ProgramId, signature bytes, wallet format or consensus rules.
 
-This consensus change uses chain-spec **9**, database schema **17**, and requires
-fresh compatible chain storage. Wallet file version 2 and snapshot format 3 are
-unchanged. No database reset is performed by this change.
+The current protocol uses chain-spec **13**, database schema **2**, snapshot format
+**4** and wallet file version **3**, and requires fresh compatible chain storage.
+The salt-free v4 account IDs and transaction/proof layout are incompatible with
+earlier chains. Back up legacy wallets and databases; no automatic wallet or
+database migration or balance transfer is provided. See [wallet recovery](../wallet_migration.md).
 
 The vendored backend is RustCrypto `slh-dsa = 0.2.0-rc.5`, upstream commit
 `58bae19939c244ec4ef83bf16235b41b5b9c3c83`, with the `zeroize` feature. This is a

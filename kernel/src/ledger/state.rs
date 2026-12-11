@@ -35,13 +35,6 @@ pub struct LedgerState {
     pub(crate) coin: CoinRecord,
     pub(crate) programs: ProgramRegistry,
     pub(crate) extensions: crate::program::system::script::state::ExtensionState,
-    /// Native shielded pool state committed by consensus.
-    pub(crate) shielded: crate::shielded::ShieldedPoolState,
-    /// Per-contract shielded note trees and balances.
-    pub(crate) shielded_assets: std::collections::BTreeMap<
-        crate::monetary::asset::AssetContract,
-        crate::shielded::ShieldedPoolState,
-    >,
     /// Derived memoization only; excluded from canonical bytes and equality.
     #[borsh(skip)]
     #[doc(hidden)]
@@ -57,11 +50,6 @@ struct CachedStateRoot {
     coin: CoinRecord,
     extensions: crate::program::system::script::state::ExtensionState,
     programs: ProgramRegistry,
-    shielded: crate::shielded::ShieldedPoolState,
-    shielded_assets: std::collections::BTreeMap<
-        crate::monetary::asset::AssetContract,
-        crate::shielded::ShieldedPoolState,
-    >,
     root: StateRoot,
 }
 impl PartialEq for StateRootCache {
@@ -89,8 +77,6 @@ impl LedgerState {
             coin,
             programs,
             extensions,
-            shielded,
-            shielded_assets,
             root_cache,
         } = self;
         let cache = root_cache
@@ -101,10 +87,8 @@ impl LedgerState {
         (cached.utxos.same_canonical_view(utxos)
             && cached.coin == *coin
             && cached.extensions.same_canonical_view(extensions)
-            && cached.programs.same_canonical_view(programs)
-            && cached.shielded == *shielded
-            && cached.shielded_assets == *shielded_assets)
-            .then_some(cached.root)
+            && cached.programs.same_canonical_view(programs))
+        .then_some(cached.root)
     }
 
     pub(crate) fn cache_state_root(&self, root: StateRoot) {
@@ -113,8 +97,6 @@ impl LedgerState {
             coin: self.coin,
             extensions: self.extensions.clone(),
             programs: self.programs.clone(),
-            shielded: self.shielded.clone(),
-            shielded_assets: self.shielded_assets.clone(),
             root,
         };
         *self
@@ -131,18 +113,6 @@ impl LedgerState {
     }
     pub const fn extensions(&self) -> &crate::program::system::script::state::ExtensionState {
         &self.extensions
-    }
-
-    /// Read-only view of the native shielded pool state.
-    pub const fn shielded(&self) -> &crate::shielded::ShieldedPoolState {
-        &self.shielded
-    }
-
-    pub fn shielded_asset(
-        &self,
-        asset: crate::monetary::asset::AssetContract,
-    ) -> Option<&crate::shielded::ShieldedPoolState> {
-        self.shielded_assets.get(&asset)
     }
 
     pub const fn utxos(&self) -> &utxo::UtxoSet {
@@ -164,6 +134,7 @@ impl CoinRecord {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct CoinRollbackJournal {
+    pub(crate) previous_next_coin_id: Option<u64>,
     pub(crate) consumed_coins: Vec<(CoinShare, CoinUtxo)>,
     pub(crate) created_coin_ids: Vec<CoinShare>,
     pub(crate) mined: Zeno,
@@ -175,12 +146,6 @@ pub struct StateRollbackJournal {
     pub(crate) coin: Option<CoinRollbackJournal>,
     pub program: Option<ProgramJournal>,
     pub extension: Option<crate::ledger::utxo::AssetJournal>,
-    pub(crate) shielded: Option<crate::shielded::ShieldedRollbackJournal>,
-    pub(crate) shielded_asset: Option<(
-        crate::monetary::asset::AssetContract,
-        crate::shielded::ShieldedRollbackJournal,
-    )>,
-    pub(crate) shielded_asset_shares: Option<crate::ledger::utxo::AssetJournal>,
 }
 
 impl StateRollbackJournal {
@@ -207,6 +172,7 @@ mod extension_commitment_tests {
         assert_eq!(state.application_state_root().unwrap(), StateRoot::ZERO);
         let call = AssetCall::Register(Register {
             name: "ROOT".into(),
+            decimals: 0,
             max_supply: Unit::from_units(100),
             initial_mint: Unit::from_units(10),
             mint_authority: crate::common::Owner::Program(ProgramId::ZERO),
@@ -219,7 +185,6 @@ mod extension_commitment_tests {
                 &call,
                 ExecutionContext {
                     actor: crate::common::Owner::Program(ProgramId::ZERO),
-                    commitment: [3; 32],
                 },
             )
             .unwrap();
@@ -238,7 +203,12 @@ mod extension_commitment_tests {
             .collect::<std::collections::BTreeMap<_, _>>();
         shares.values_mut().next().unwrap().amount = Unit::from_units(9);
         state.extensions.assets = crate::ledger::utxo::AssetState::try_from_slice(
-            &borsh::to_vec(&(state.extensions.assets.records(), shares)).unwrap(),
+            &borsh::to_vec(&(
+                state.extensions.assets.records(),
+                shares,
+                state.extensions.assets.next_share_id(),
+            ))
+            .unwrap(),
         )
         .unwrap();
         assert_ne!(state.application_state_root().unwrap(), root);
@@ -261,31 +231,22 @@ mod root_cache_tests {
     use crypto::{HashDomain, ProgramId, canonical_bytes, domain};
 
     fn root_bytes(state: &LedgerState) -> Vec<u8> {
-        // An unused shielded subsystem preserves the transparent-state root
-        // encoding. Snapshot serialization always includes both pool fields.
-        if state.shielded == crate::shielded::ShieldedPoolState::default()
-            && state.shielded_assets.is_empty()
-        {
-            canonical_bytes(&(
-                &state.utxos,
-                &state.coin,
-                &state.programs,
-                &state.extensions,
-            ))
-            .unwrap()
-        } else {
-            canonical_bytes(state).unwrap()
-        }
+        canonical_bytes(&(
+            &state.utxos,
+            &state.coin,
+            &state.programs,
+            &state.extensions,
+        ))
+        .unwrap()
     }
 
     fn reference(state: &LedgerState) -> StateRoot {
         if state.extensions == Default::default()
             && state.utxos.is_empty()
+            && state.utxos.next_coin_id() == 1
             && state.programs.is_empty()
             && state.coin.total_mined.is_zero()
             && state.coin.total_burned.is_zero()
-            && state.shielded == crate::shielded::ShieldedPoolState::default()
-            && state.shielded_assets.is_empty()
         {
             return StateRoot::ZERO;
         }
@@ -302,7 +263,7 @@ mod root_cache_tests {
         if expected != StateRoot::ZERO {
             assert_eq!(state.cached_state_root(), Some(expected));
         }
-        // Memoization is omitted from the historical encoding and equality.
+        // Memoization is omitted from canonical state serialization.
         assert_eq!(
             canonical_bytes(state).unwrap(),
             canonical_bytes(&(
@@ -310,8 +271,6 @@ mod root_cache_tests {
                 &state.coin,
                 &state.programs,
                 &state.extensions,
-                &state.shielded,
-                &state.shielded_assets,
             ))
             .unwrap()
         );
@@ -322,7 +281,7 @@ mod root_cache_tests {
         state
             .utxos
             .insert_coin(
-                CoinShare::from_bytes([1; 32]),
+                CoinShare::from_sequence(1),
                 CoinUtxo {
                     amount: Zeno::from_zeno(100),
                     owner: Owner::Program(ProgramId([1; 32])),
@@ -341,13 +300,13 @@ mod root_cache_tests {
         assert_eq!(state.cached_state_root(), Some(original_root));
         state
             .utxos
-            .consume_coin(&CoinShare::from_bytes([1; 32]))
+            .consume_coin(&CoinShare::from_sequence(1))
             .unwrap();
         assert_eq!(state.cached_state_root(), None);
         state
             .utxos
             .insert_coin(
-                CoinShare::from_bytes([2; 32]),
+                CoinShare::from_sequence(2),
                 CoinUtxo {
                     amount: Zeno::from_zeno(100),
                     owner: Owner::Program(ProgramId([2; 32])),
@@ -385,10 +344,7 @@ mod root_cache_tests {
         let mut state = funded();
         let before = assert_root(&state);
         let owner = Owner::Program(ProgramId([3; 32]));
-        let context = |tag| ExecutionContext {
-            actor: owner,
-            commitment: [tag; 32],
-        };
+        let context = |_tag| ExecutionContext { actor: owner };
         let mut journals = Vec::new();
         journals.push(
             state
@@ -397,6 +353,7 @@ mod root_cache_tests {
                 .apply(
                     &AssetCall::Register(Register {
                         name: "RootCache".into(),
+                        decimals: 0,
                         max_supply: Unit::from_units(100),
                         initial_mint: Unit::from_units(10),
                         mint_authority: owner,
@@ -564,12 +521,10 @@ mod root_cache_tests {
         let mut state = LedgerState::default();
         let entries = 100_000u64;
         for key in 0..entries {
-            let mut id = [0; 32];
-            id[..8].copy_from_slice(&key.to_le_bytes());
             state
                 .utxos
                 .insert_coin(
-                    CoinShare::from_bytes(id),
+                    CoinShare::from_sequence(key + 1),
                     CoinUtxo {
                         amount: Zeno::ONE,
                         owner: Owner::Program(ProgramId([5; 32])),
@@ -620,12 +575,10 @@ mod root_cache_tests {
         let mut state = LedgerState::default();
         let entries = 100_000u64;
         for key in 0..entries {
-            let mut id = [0; 32];
-            id[..8].copy_from_slice(&key.to_le_bytes());
             state
                 .utxos
                 .insert_coin(
-                    CoinShare::from_bytes(id),
+                    CoinShare::from_sequence(key + 1),
                     CoinUtxo {
                         amount: Zeno::ONE,
                         owner: Owner::Program(ProgramId([5; 32])),

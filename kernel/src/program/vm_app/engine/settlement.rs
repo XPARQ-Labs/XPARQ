@@ -7,12 +7,11 @@ use crate::{
     common::Owner,
     monetary::asset::{AssetContract, AssetOutput, Unit},
     program::{
-        AuthorizationCommitment, ProgramId,
+        ProgramId,
         system::asset_program::type_::{AssetCall, Burn, Transfer},
         vm::{self, ExecutionError},
     },
 };
-use crypto::canonical_bytes;
 use std::cmp::Reverse;
 
 impl Engine<'_> {
@@ -130,21 +129,11 @@ impl Engine<'_> {
             }
         }
         self.action()?;
-        let commitment = if legacy_root {
-            self.commitment
-        } else {
-            let bytes =
-                canonical_bytes(&(b"xparq:vm-effects:v4", self.commitment, self.actions as u64))
-                    .map_err(|_| ExecutionError::SettlementFailed)?;
-            AuthorizationCommitment::from_bytes(
-                crypto::domain(crypto::HashDomain::AssetIntent, &bytes).into_bytes(),
-            )
-        };
         let (coin, asset) = crate::program::vm_transfer::settle_with_inputs(
             self.state,
             id,
             result,
-            commitment,
+            self.commitment,
             self.apps,
             Some(&selected),
         )
@@ -221,7 +210,7 @@ impl Engine<'_> {
         id: ProgramId,
         asset: AssetContract,
         mut outputs: Vec<AssetOutput>,
-        multiple: bool,
+        _multiple: bool,
     ) -> Result<(), ExecutionError> {
         self.ensure_accounts(id)?;
         let amount = outputs.iter().try_fold(0_u128, |total, output| {
@@ -277,20 +266,6 @@ impl Engine<'_> {
         if outputs.len() > crate::program::system::asset_program::opcode::MAX_ASSET_OUTPUTS {
             return Err(ExecutionError::ResourceLimit);
         }
-        let bytes = if multiple {
-            canonical_bytes(&(
-                b"xparq:vm-asset-transfer-many:v1",
-                self.commitment,
-                self.actions as u64,
-            ))
-        } else {
-            canonical_bytes(&(
-                b"xparq:vm-asset-transfer:v4",
-                self.commitment,
-                self.actions as u64,
-            ))
-        }
-        .map_err(|_| ExecutionError::SettlementFailed)?;
         let journal = crate::program::asset_host::execute_asset(
             self.apps,
             &mut self.state.extensions.assets,
@@ -299,10 +274,7 @@ impl Engine<'_> {
                 inputs,
                 outputs,
             }),
-            ExecutionContext {
-                actor,
-                commitment: crypto::domain(crypto::HashDomain::AssetIntent, &bytes).into_bytes(),
-            },
+            ExecutionContext { actor },
         )
         .map_err(|_| ExecutionError::SettlementFailed)?;
         self.merge_asset(journal)?;
@@ -347,12 +319,6 @@ impl Engine<'_> {
         let output = total
             .checked_sub(amount)
             .ok_or(ExecutionError::SettlementFailed)?;
-        let bytes = canonical_bytes(&(
-            b"xparq:vm-asset-burn:v4",
-            self.commitment,
-            self.actions as u64,
-        ))
-        .map_err(|_| ExecutionError::SettlementFailed)?;
         let journal = crate::program::asset_host::execute_asset(
             self.apps,
             &mut self.state.extensions.assets,
@@ -368,7 +334,6 @@ impl Engine<'_> {
             }),
             ExecutionContext {
                 actor: Owner::Program(id),
-                commitment: crypto::domain(crypto::HashDomain::AssetIntent, &bytes).into_bytes(),
             },
         )
         .map_err(|_| ExecutionError::SettlementFailed)?;

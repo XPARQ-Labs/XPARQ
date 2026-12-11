@@ -33,9 +33,15 @@ pub enum LedgerError {
 
     InvalidBlockWeight,
 
+    InvalidUtxoCounters,
+
+    InvalidInputAnchor,
+
     SupplyOverflow,
 
     CoinSupplyMismatch,
+
+    LiveSupplyCapExceeded,
 
     InvalidCoinState,
 
@@ -92,10 +98,22 @@ impl fmt::Display for LedgerError {
                 formatter.write_str("block execution weight does not match ledger")
             }
 
+            Self::InvalidUtxoCounters => {
+                formatter.write_str("block UTXO counters do not match execution")
+            }
+
+            Self::InvalidInputAnchor => {
+                formatter.write_str("input anchor is not canonical or does not cover every input")
+            }
+
             Self::SupplyOverflow => formatter.write_str("UTXO supply sum overflowed"),
 
             Self::CoinSupplyMismatch => {
                 formatter.write_str("coin UTXO total does not match supply")
+            }
+
+            Self::LiveSupplyCapExceeded => {
+                formatter.write_str("native coin live supply exceeds its maximum")
             }
 
             Self::InvalidCoinState => formatter.write_str("coin state contains a zero-value UTXO"),

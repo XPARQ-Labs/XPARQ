@@ -3,14 +3,7 @@ use super::*;
 
 pub(super) fn sign_spend(args: &[String]) -> Result<(), String> {
     reject_manual_fee(args)?;
-    if option(args, "--salt").is_some() {
-        return Err("sign-spend selects from the 16-byte salts recorded in the wallet".into());
-    }
-    if option(args, "--legacy-salt").is_some() {
-        return Err(
-            "--legacy-salt was removed; authorization accepts exactly 16-byte salts".into(),
-        );
-    }
+    reject_removed_account_options(args)?;
     let path = option(args, "--wallet").unwrap_or(DEFAULT_WALLET_PATH);
     let (payment_outputs, total_amount) = coin_transfer_outputs(args)?;
     let created_coin_without_change = u64::try_from(payment_outputs.len())
@@ -22,8 +15,9 @@ pub(super) fn sign_spend(args: &[String]) -> Result<(), String> {
         .map(kernel::monetary::coin::CoinShare::from_str)
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| "invalid --input coin id".to_string())?;
-    let mut wallet = load_wallet(path)?;
+    let wallet = load_wallet(path)?;
     let rpc = option(args, "--rpc").unwrap_or(default_rpc_addr());
+    let anchor = super::rpc::fetch_chain_anchor(rpc)?;
     let explicit_change = option(args, "--change").map(parse_amount).transpose()?;
     let change_target = option(args, "--change-to")
         .map(|program_id| program_id_from_string(program_id).map_err(|error| error.to_string()))
@@ -32,11 +26,10 @@ pub(super) fn sign_spend(args: &[String]) -> Result<(), String> {
         return Err("automatic input selection also calculates change automatically".into());
     }
     let account_candidates = if inputs.is_empty() {
-        Some(wallet_account_input_candidates(rpc, &wallet)?)
+        Some(account_input_candidates(rpc, &wallet)?)
     } else {
         None
     };
-    let initially_active_salt = wallet.0.account_salt;
     let transaction = automatic_fee_transaction(|fee, archival_burn| {
         let required = total_amount
             .checked_add(fee)
@@ -45,16 +38,16 @@ pub(super) fn sign_spend(args: &[String]) -> Result<(), String> {
             let account_candidates = account_candidates
                 .as_ref()
                 .ok_or("wallet account candidates are unavailable")?;
-            let (salt, program_id, selected, _total, state_burn, change) =
-                select_wallet_account_inputs_with_state_burn(
-                    account_candidates,
-                    required,
-                    created_coin_without_change,
-                    0,
-                    archival_burn,
-                    initially_active_salt,
-                )?;
-            wallet.0.select_account(salt)?;
+            let (selected, _total, state_burn, change) = select_inputs_from_candidates(
+                account_candidates,
+                required,
+                created_coin_without_change,
+                0,
+                archival_burn,
+                0,
+            )?
+            .ok_or("insufficient available balance for amount, fee, and state burn")?;
+            let program_id = wallet.program_id();
             (selected, change, state_burn, program_id, program_id)
         } else {
             let gross_change = explicit_change.map_or(0, Zeno::as_zeno);
@@ -93,7 +86,8 @@ pub(super) fn sign_spend(args: &[String]) -> Result<(), String> {
             outputs,
             CoinCharges::new(Zeno::from_zeno(fee)),
         )
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| error.to_string())?
+        .with_anchor(anchor);
         wallet
             .sign_onchain_spend(intent)
             .map(|signed| AuthorizedProgramEnvelope::Program(Box::new(signed)))
@@ -176,10 +170,12 @@ pub(super) fn parse_coin_output_options(
 }
 
 pub(super) fn consolidate_coin_utxos(args: &[String]) -> Result<(), String> {
+    reject_removed_account_options(args)?;
     reject_manual_fee(args)?;
     let path = option(args, "--wallet").unwrap_or(DEFAULT_WALLET_PATH);
     let rpc = option(args, "--rpc").unwrap_or(default_rpc_addr());
     let wallet = load_wallet(path)?;
+    let anchor = super::rpc::fetch_chain_anchor(rpc)?;
     let mut candidates = account_input_candidates(rpc, &wallet)?;
     if candidates.len() < 2 {
         return Err("consolidation requires at least two available CoinShare UTXOs".into());
@@ -232,7 +228,8 @@ pub(super) fn consolidate_coin_utxos(args: &[String]) -> Result<(), String> {
             outputs,
             CoinCharges::new(Zeno::from_zeno(fee)),
         )
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| error.to_string())?
+        .with_anchor(anchor);
         let signed = wallet.sign_onchain_spend(intent)?;
         Ok(AuthorizedProgramEnvelope::Program(Box::new(signed)))
     })?;
@@ -262,107 +259,6 @@ fn account_input_candidates_for_program(
             .then_with(|| left.id.cmp(&right.id))
     });
     Ok(candidates)
-}
-
-fn wallet_account_input_candidates(
-    rpc: &str,
-    wallet: &LoadedWallet,
-) -> Result<Vec<WalletAccountInputCandidates>, String> {
-    wallet
-        .0
-        .account_salts
-        .iter()
-        .map(|salt| {
-            let program_id =
-                kernel::crypto::program_id_from_public_key_with_salt(&wallet.0.public_key, salt)
-                    .map_err(|error| error.to_string())?;
-            let utxos = account_input_candidates_for_program(rpc, program_id)?;
-            Ok(WalletAccountInputCandidates {
-                salt: *salt,
-                program_id,
-                utxos,
-            })
-        })
-        .collect()
-}
-
-fn select_wallet_account_inputs_with_state_burn(
-    accounts: &[WalletAccountInputCandidates],
-    base_required: u64,
-    created_coin_without_change: u64,
-    created_state_weight: u64,
-    archival_burn: u64,
-    active_salt: kernel::crypto::AccountSalt,
-) -> Result<
-    (
-        kernel::crypto::AccountSalt,
-        ProgramId,
-        Vec<kernel::monetary::coin::CoinShare>,
-        u64,
-        u64,
-        u64,
-    ),
-    String,
-> {
-    let mut best: Option<(usize, Vec<kernel::monetary::coin::CoinShare>, u64, u64, u64)> = None;
-    let mut balances = Vec::with_capacity(accounts.len());
-
-    for (index, account) in accounts.iter().enumerate() {
-        let available = account.utxos.iter().try_fold(0_u64, |total, utxo| {
-            total
-                .checked_add(utxo.amount)
-                .ok_or_else(|| "available account balance overflow".to_string())
-        })?;
-        balances.push((account.program_id, available));
-
-        let Some((selected, total, burn, change)) = select_inputs_from_candidates(
-            &account.utxos,
-            base_required,
-            created_coin_without_change,
-            created_state_weight,
-            archival_burn,
-            0,
-        )?
-        else {
-            continue;
-        };
-
-        let preference = (change, selected.len(), account.salt != active_salt);
-        let is_better =
-            best.as_ref()
-                .is_none_or(|(best_index, best_selected, _, _, best_change)| {
-                    preference
-                        < (
-                            *best_change,
-                            best_selected.len(),
-                            accounts[*best_index].salt != active_salt,
-                        )
-                });
-        if is_better {
-            best = Some((index, selected, total, burn, change));
-        }
-    }
-
-    if let Some((index, selected, total, burn, change)) = best {
-        let account = &accounts[index];
-        return Ok((
-            account.salt,
-            account.program_id,
-            selected,
-            total,
-            burn,
-            change,
-        ));
-    }
-
-    let accounts = balances
-        .iter()
-        .map(|(program_id, balance)| format!("{program_id}: {balance} units"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    Err(format!(
-        "no single wallet account has enough available balance for amount, fee, and state burn; available by account: {accounts}"
-    ))
 }
 
 pub(super) fn select_account_inputs_with_state_burn(
@@ -567,7 +463,7 @@ mod state_burn_tests {
             .ok_or("insufficient fixture funds")?;
         let payment = CoinTransition::coin_with_charges(
             wallet.program_id,
-            vec![CoinShare::from_bytes([3; CoinShare::SIZE])],
+            vec![CoinShare::from_sequence(3)],
             vec![CoinOutput::new(wallet.program_id, Zeno::from_zeno(change))],
             CoinCharges::new(Zeno::from_zeno(fee)),
         )

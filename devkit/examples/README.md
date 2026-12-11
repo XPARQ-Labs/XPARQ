@@ -44,6 +44,11 @@ devkit/target/debug/wallet program-call \
   --program-id VAULT_ID --data "$DATA" --rpc 127.0.0.1:26666
 ```
 
+The encoder writes each amount as a `u64` base-unit integer. Asset precision
+defaults to `0` and is selected permanently at creation. For an asset with
+`decimals = 2`, pass `125` to distribute 1.25 assets. The CLI `program-transfer`
+accepts display amounts and reads that precision from the node.
+
 The program combines the listed outputs into one asset transfer and returns any
 change to itself. Its deployer check makes only the deployer able to trigger the
 distribution.

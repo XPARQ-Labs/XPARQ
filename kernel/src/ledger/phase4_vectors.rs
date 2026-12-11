@@ -42,9 +42,7 @@ fn record<T: BorshSerialize>(
 }
 
 fn commit(ledger: &mut Ledger, mut block: Block) -> Block {
-    let (root, weight) = ledger.preview_block_commitments(&block).unwrap();
-    block.set_state_root(root);
-    block.set_block_weight(weight);
+    ledger.prepare_block_commitments(&mut block).unwrap();
     let validated = validate_candidate_for_apply(&block, &ledger.chain).unwrap();
     ledger.apply_validated_block(validated).unwrap();
     block
@@ -80,7 +78,6 @@ fn signed_spend(
         call,
         payment: intent,
         authorization: AccountAuthorization {
-            salt: [0; 16],
             public_key: seed.public_key(),
             signature: seed.sign(commitment.as_bytes()),
         },
@@ -103,7 +100,6 @@ fn commit_program(ledger: &mut Ledger, seed: &SigningSeed, call: AssetCall) -> B
             &call,
             ExecutionContext {
                 actor: crate::common::Owner::Program(signer),
-                commitment: [11; 32],
             },
         )
         .unwrap();
@@ -132,14 +128,14 @@ fn commit_program(ledger: &mut Ledger, seed: &SigningSeed, call: AssetCall) -> B
             vec![CoinOutput::new(signer, output)],
             CoinCharges::new(Zeno::ONE),
         )
-        .unwrap();
+        .unwrap()
+        .with_anchor(ledger.tip_hash().unwrap());
         let commitment = program_invocation_commitment(signer, &call, &payment, chain).unwrap();
         AuthorizedProgramEnvelope::Program(Box::new(AuthorizedProgramInvocation {
             signer,
             call: call.clone(),
             payment,
             authorization: AccountAuthorization {
-                salt: [0; 16],
                 public_key: seed.public_key(),
                 signature: seed.sign(commitment.as_bytes()),
             },
@@ -200,7 +196,8 @@ fn vector_data() -> Vec<(&'static str, Vec<u8>)> {
         vec![CoinOutput::new(recipient, Zeno::ONE)],
         CoinCharges::new(fee),
     )
-    .unwrap();
+    .unwrap()
+    .with_anchor(ledger.tip_hash().unwrap());
     let draft_bytes = canonical_bytes(&signed_spend(draft, &seed, chain)).unwrap();
     let burn = ProtocolBurn::for_program_call(
         StateTransitionWeight {
@@ -225,7 +222,8 @@ fn vector_data() -> Vec<(&'static str, Vec<u8>)> {
         vec![CoinOutput::new(recipient, amount)],
         CoinCharges::new(fee),
     )
-    .unwrap();
+    .unwrap()
+    .with_anchor(ledger.tip_hash().unwrap());
     let authorization_commitment = program_invocation_commitment(
         owner,
         &crate::program::system::coin_program::transfer_call(),
@@ -298,6 +296,7 @@ fn vector_data() -> Vec<(&'static str, Vec<u8>)> {
         &seed,
         AssetCall::Register(Register {
             name: "Phase4 Vector".into(),
+            decimals: 0,
             max_supply: Unit::from_units(100),
             initial_mint: Unit::from_units(10),
             mint_authority: crate::common::Owner::Program(owner),

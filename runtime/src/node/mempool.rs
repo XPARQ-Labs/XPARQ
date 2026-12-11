@@ -251,17 +251,21 @@ fn extend_pending_pool(
         };
     let chain = kernel::genesis::chain_context().map_err(|error| error.to_string())?;
     let height = Height(ledger.tip_height().map_or(0, |h| h.0.saturating_add(1)));
-    apply_pending_operation(&mut state, &entry.operation, chain, height)?;
+    apply_pending_operation(ledger, &mut state, &entry.operation, chain, height)?;
     pending.validated = Some(ValidatedPendingState { anchor, state });
     Ok(pending)
 }
 
 fn apply_pending_operation(
+    ledger: &Ledger,
     state: &mut kernel::ledger::LedgerState,
     operation: &BlockOperation,
     chain: kernel::common::ChainContext,
     height: Height,
 ) -> Result<(), String> {
+    ledger
+        .validate_operation_anchor(operation)
+        .map_err(|error| error.to_string())?;
     match operation {
         BlockOperation::ProgramCall(call) => {
             state
@@ -335,7 +339,7 @@ fn replay_pending_pool(
     let mut state = ledger.state().clone();
     for entry in &pending.entries {
         validate_relay_entry(entry)?;
-        apply_pending_operation(&mut state, &entry.operation, chain, height)?;
+        apply_pending_operation(ledger, &mut state, &entry.operation, chain, height)?;
     }
     Ok(state)
 }
@@ -411,7 +415,7 @@ pub(super) fn reconcile_pending_operations(
         {
             continue;
         }
-        if apply_pending_operation(&mut state, &operation, chain, height).is_err() {
+        if apply_pending_operation(ledger, &mut state, &operation, chain, height).is_err() {
             continue;
         }
         retained.push(operation);
@@ -521,6 +525,7 @@ pub(super) fn block_program_transactions(block: &Block) -> impl Iterator<Item = 
 
 pub(super) fn persist_block_and_mempool(
     path: &Path,
+    ledger: &Ledger,
     block: &Block,
     mempool: &[Transaction],
 ) -> Result<(), String> {
@@ -544,11 +549,12 @@ pub(super) fn persist_block_and_mempool(
         })
         .collect::<Vec<_>>();
     pending.extend(mempool.iter().cloned().map(BlockOperation::from));
-    persist_block_and_pending(path, block, &pending)
+    persist_block_and_pending(path, ledger, block, &pending)
 }
 
 pub(super) fn persist_block_and_pending(
     path: &Path,
+    ledger: &Ledger,
     block: &Block,
     pending: &[BlockOperation],
 ) -> Result<(), String> {
@@ -564,6 +570,7 @@ pub(super) fn persist_block_and_pending(
             .collect::<Result<Vec<_>, _>>()?,
 
         activities: super::index::stored_program_activities(block)?,
+        coin_creations: super::journal::coin_creations(path, ledger, block)?,
     };
 
     crate::storage::append_block_and_replace_mempool(
@@ -603,6 +610,10 @@ pub(super) fn persist_chain_and_pending_from_store_with_snapshot(
             super::journal::copy_receipt(source, path, ledger, &block)?;
         }
     }
+    for (height, _) in ledger.chain.headers() {
+        let block = canonical_block(source, ledger, *height)?;
+        super::journal::archive_coin_creations(source, ledger, &block)?;
+    }
     let blocks = || {
         ledger.chain.headers().map(|(height, _)| {
             let block = canonical_block(source, ledger, *height)?;
@@ -614,6 +625,7 @@ pub(super) fn persist_chain_and_pending_from_store_with_snapshot(
                     .map(|transaction| transaction.id().map_err(|error| error.to_string()))
                     .collect::<Result<Vec<_>, String>>()?,
                 activities: super::index::stored_program_activities(&block)?,
+                coin_creations: super::journal::coin_creations(source, ledger, &block)?,
             })
         })
     };
@@ -637,15 +649,23 @@ mod serialization_benchmarks {
     #[ignore = "manual CPU comparison; run release with --nocapture --test-threads=1"]
     fn benchmark_pending_prefix_validation() {
         use std::{hint::black_box, time::Instant};
-        let (ledger, key, input, amount) = funded_cache_fixture();
-        let anchor = (ledger.tip_hash(), ledger.state_root().unwrap());
+        let (mut ledger, key, _, _) = funded_cache_fixture();
         let owner = kernel::crypto::program_id_from_public_key(&key.public_key()).unwrap();
+        for _ in 0..128 {
+            let block = mine_cache_emission(&ledger, owner);
+            kernel::consensus::apply_block(&mut ledger, block).unwrap();
+        }
+        let candidates: Vec<_> = ledger
+            .state()
+            .utxos()
+            .coins_by_owner(kernel::common::Owner::Program(owner))
+            .map(|(id, coin)| (id, coin.amount.as_zeno()))
+            .collect();
+        let anchor = (ledger.tip_hash(), ledger.state_root().unwrap());
         let mut prefix = PendingPool::default();
-        let mut share = input;
-        let mut value = amount;
         println!("prefix,full_replay_ms,cached_advance_ms");
-        for length in 0..=128 {
-            let entry = funded_call(&key, share, value);
+        for (length, &(share, value)) in candidates.iter().take(129).enumerate() {
+            let entry = funded_call(&key, share, value, ledger.tip_hash().unwrap());
             let next = extend_pending_pool(&ledger, &prefix, Arc::clone(&entry), anchor).unwrap();
             if [0, 16, 64, 128].contains(&length) {
                 let mut full = Vec::new();
@@ -675,23 +695,20 @@ mod serialization_benchmarks {
                 println!("{length},{:.6},{:.6}", full[2], cached[2]);
             }
             prefix = next;
-            let (id, coin) = prefix
-                .validated
-                .as_ref()
-                .unwrap()
-                .state
-                .utxos()
-                .coins_by_owner(kernel::common::Owner::Program(owner))
-                .next()
-                .unwrap();
-            share = id;
-            value = coin.amount.as_zeno();
         }
     }
 
     fn mine_cache_emission(ledger: &Ledger, miner: ProgramId) -> Block {
+        mine_cache_operations(ledger, miner, vec![])
+    }
+
+    fn mine_cache_operations(
+        ledger: &Ledger,
+        miner: ProgramId,
+        operations: Vec<BlockOperation>,
+    ) -> Block {
         let mut block =
-            super::super::mining::candidate_operation_block(ledger, miner, vec![]).unwrap();
+            super::super::mining::candidate_operation_block(ledger, miner, operations).unwrap();
         let mut memory = new_pow_memory();
         assert!(
             crate::miner::mine_range(
@@ -738,6 +755,7 @@ mod serialization_benchmarks {
         key: &kernel::crypto::SigningSeed,
         input: kernel::monetary::coin::CoinShare,
         amount: u64,
+        anchor: kernel::crypto::BlockHash,
     ) -> Arc<PendingEntry> {
         use kernel::program::{
             AccountAuthorization, AuthorizedProgramInvocation, CoinCharges, CoinTransition,
@@ -753,9 +771,9 @@ mod serialization_benchmarks {
                 vec![CoinOutput::new(signer, Zeno::ONE)],
                 CoinCharges::new(Zeno::from_zeno(1_000_000)),
             )
-            .unwrap(),
+            .unwrap()
+            .with_anchor(anchor),
             authorization: AccountAuthorization {
-                salt: [0; 16],
                 public_key,
                 signature: kernel::crypto::AccountSignature {
                     account: key.scheme(),
@@ -788,7 +806,8 @@ mod serialization_benchmarks {
             )],
             CoinCharges::new(Zeno::from_zeno(1_000_000)),
         )
-        .unwrap();
+        .unwrap()
+        .with_anchor(anchor);
         let commitment = kernel::program::program_invocation_commitment(
             signer,
             &tx.call,
@@ -801,26 +820,26 @@ mod serialization_benchmarks {
     }
 
     #[test]
-    fn staged_prefix_accepts_children_rejects_double_spends_and_invalidates_on_state_change() {
+    fn staged_prefix_rejects_pending_children_and_accepts_confirmed_inputs() {
         let (mut ledger, key, input, amount) = funded_cache_fixture();
         let anchor = (ledger.tip_hash(), ledger.state_root().unwrap());
-        let first = funded_call(&key, input, amount);
-        let initial = extend_pending_pool(&ledger, &PendingPool::default(), first, anchor).unwrap();
-        let before = initial.validated.as_ref().unwrap().state.clone();
         let owner = kernel::crypto::program_id_from_public_key(&key.public_key()).unwrap();
-        let (child_input, child_coin) = before
+        let first = funded_call(&key, input, amount, ledger.tip_hash().unwrap());
+        let initial =
+            extend_pending_pool(&ledger, &PendingPool::default(), Arc::clone(&first), anchor)
+                .unwrap();
+        let before = initial.validated.as_ref().unwrap().state.clone();
+        let (child_input, child_amount) = before
             .utxos()
             .coins_by_owner(kernel::common::Owner::Program(owner))
             .next()
+            .map(|(id, coin)| (id, coin.amount.as_zeno()))
             .unwrap();
-        let child = funded_call(&key, child_input, child_coin.amount.as_zeno());
-        let next = extend_pending_pool(&ledger, &initial, Arc::clone(&child), anchor).unwrap();
-        assert_eq!(
-            next.validated.as_ref().unwrap().state,
-            replay_pending_pool(&ledger, &next).unwrap()
-        );
-        // A conflicting spend and a forged child cannot mutate the accepted prefix.
-        let mut conflict = funded_call(&key, input, amount).operation.clone();
+        let child = funded_call(&key, child_input, child_amount, ledger.tip_hash().unwrap());
+        assert!(extend_pending_pool(&ledger, &initial, Arc::clone(&child), anchor).is_err());
+        assert_eq!(initial.validated.as_ref().unwrap().state, before);
+
+        let mut conflict = first.operation.clone();
         let BlockOperation::ProgramCall(tx) = &mut conflict else {
             unreachable!()
         };
@@ -841,51 +860,22 @@ mod serialization_benchmarks {
                 Arc::new(PendingEntry::new(conflict).unwrap()),
                 anchor
             )
-            .err()
-            .unwrap()
-            .contains("input UTXO was not found")
-        );
-        let mut forged = child.operation.clone();
-        let BlockOperation::ProgramCall(tx) = &mut forged else {
-            unreachable!()
-        };
-        tx.authorization.signature.bytes[0] ^= 1;
-        assert!(
-            extend_pending_pool(
-                &ledger,
-                &initial,
-                Arc::new(PendingEntry::new(forged).unwrap()),
-                anchor
-            )
             .is_err()
         );
-        assert_eq!(initial.validated.as_ref().unwrap().state, before);
-        // Same tip with changed canonical state must not reuse the old prefix state.
-        let previous_chain = ledger.chain.clone();
-        let block = mine_cache_emission(&ledger, owner);
-        let extra = kernel::monetary::coin::CoinShare::from_emission(
-            kernel::consensus::emission_origin(&block)
-                .unwrap()
-                .as_bytes(),
-        );
+
+        let block = mine_cache_operations(&ledger, owner, vec![first.operation.clone()]);
         kernel::consensus::apply_block(&mut ledger, block).unwrap();
-        ledger.chain = previous_chain; // Deliberately keep the tip key fixed to exercise the state-root key.
-        let changed_anchor = (ledger.tip_hash(), ledger.state_root().unwrap());
-        assert_ne!(anchor, changed_anchor);
-        let rebuilt = extend_pending_pool(&ledger, &initial, child, changed_anchor).unwrap();
+        let confirmed_anchor = (ledger.tip_hash(), ledger.state_root().unwrap());
+        // Confirmation does not retroactively extend an old signed anchor boundary.
         assert!(
-            rebuilt
-                .validated
-                .as_ref()
-                .unwrap()
-                .state
-                .utxos()
-                .coin(&extra)
-                .is_some()
+            extend_pending_pool(&ledger, &PendingPool::default(), child, confirmed_anchor).is_err()
         );
+        let rebuilt = funded_call(&key, child_input, child_amount, ledger.tip_hash().unwrap());
+        let next = extend_pending_pool(&ledger, &PendingPool::default(), rebuilt, confirmed_anchor)
+            .unwrap();
         assert_eq!(
-            rebuilt.validated.as_ref().unwrap().state,
-            replay_pending_pool(&ledger, &rebuilt).unwrap()
+            next.validated.as_ref().unwrap().state,
+            replay_pending_pool(&ledger, &next).unwrap()
         );
     }
 
@@ -948,7 +938,7 @@ mod serialization_benchmarks {
             },
             payment: CoinTransition::coin(
                 owner,
-                vec![kernel::monetary::coin::CoinShare::from_bytes([1; 32])],
+                vec![kernel::monetary::coin::CoinShare::from_sequence(1)],
                 vec![kernel::monetary::coin::CoinOutput::new(
                     owner,
                     kernel::monetary::coin::Zeno::ONE,
@@ -956,7 +946,6 @@ mod serialization_benchmarks {
             )
             .unwrap(),
             authorization: AccountAuthorization {
-                salt: [0; 16],
                 public_key,
                 signature: seed.sign(b"cache-fixture"),
             },
@@ -1120,7 +1109,6 @@ mod serialization_benchmarks {
         let public_key = seed.public_key();
         let owner = program_id_from_public_key(&public_key).unwrap();
         let authorization = AccountAuthorization {
-            salt: [0; 16],
             public_key,
             signature: seed.sign(b"serialization-only-fixture"),
         };
@@ -1128,8 +1116,6 @@ mod serialization_benchmarks {
             for existing in [0usize, 64, 512] {
                 let pending: Vec<_> = (0..=existing)
                     .map(|index| {
-                        let mut input = [0; 32];
-                        input[..8].copy_from_slice(&(index as u64).to_le_bytes());
                         BlockOperation::ProgramCall(Box::new(AuthorizedProgramInvocation {
                             signer: owner,
                             call: ProgramCall {
@@ -1139,7 +1125,7 @@ mod serialization_benchmarks {
                             },
                             payment: CoinTransition::coin(
                                 owner,
-                                vec![CoinShare::from_bytes(input)],
+                                vec![CoinShare::from_sequence(index as u64 + 1)],
                                 vec![CoinOutput::new(owner, Zeno::ONE)],
                             )
                             .unwrap(),

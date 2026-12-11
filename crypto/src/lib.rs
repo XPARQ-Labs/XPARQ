@@ -1,11 +1,10 @@
 pub mod agility;
-pub mod argon2;
 pub mod codec;
 mod error;
 pub mod hash;
 pub mod mldsa;
 pub mod program_id;
-pub mod shielded_address;
+pub mod randomx;
 pub mod signature;
 pub mod slhdsa;
 
@@ -14,7 +13,6 @@ pub mod crypto {
 }
 
 pub use agility::*;
-pub use argon2::*;
 pub use codec::{
     CANONICAL_ENCODING_PROFILE, CodecError, canonical_bytes, canonical_decode,
     canonical_deserialize, canonical_fixed_map_length, canonical_length,
@@ -22,7 +20,7 @@ pub use codec::{
 pub use error::CryptoError;
 pub use hash::*;
 pub use program_id::*;
-pub use shielded_address::*;
+pub use randomx::*;
 pub use signature::*;
 
 #[derive(

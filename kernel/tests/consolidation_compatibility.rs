@@ -1,23 +1,23 @@
-//! Frozen values captured from the working tree before crate consolidation.
+//! Frozen mainnet genesis encoding and current chain specification identity.
 
 #[test]
-#[cfg(all(feature = "mainnet", feature = "shielded"))]
+#[cfg(feature = "mainnet")]
 fn mainnet_genesis_and_chain_spec_match_the_current_structure() {
     use kernel::{codec, genesis};
     assert_eq!(
         genesis::genesis_hash().unwrap().into_bytes(),
         [
-            212, 9, 99, 195, 104, 129, 74, 178, 35, 16, 87, 234, 192, 76, 226, 169, 187, 120, 36,
-            172, 185, 246, 186, 145, 237, 119, 232, 131, 179, 234, 188, 197
+            178, 141, 117, 58, 47, 145, 159, 103, 28, 72, 79, 235, 59, 13, 192, 210, 139, 9, 254,
+            124, 13, 44, 101, 194, 245, 220, 244, 35, 71, 229, 161, 116,
         ]
     );
-    // The zero-valued native CoinContract is committed to this chain identity.
-    assert_eq!(genesis::CHAIN_SPEC_VERSION, 7);
+    // Sequential ID rules and allocator commitments change the chain identity.
+    assert_eq!(genesis::CHAIN_SPEC_VERSION, 13);
     assert_eq!(
         genesis::chain_spec_hash().unwrap().into_bytes(),
         [
-            248, 215, 30, 126, 68, 72, 254, 153, 182, 33, 17, 24, 93, 103, 40, 192, 190, 231, 25,
-            143, 53, 243, 81, 32, 199, 26, 27, 33, 102, 191, 56, 177
+            65, 87, 5, 183, 73, 240, 137, 198, 33, 139, 104, 122, 32, 79, 22, 84, 33, 4, 154, 88,
+            224, 122, 113, 25, 223, 177, 187, 118, 85, 65, 87, 29,
         ]
     );
     assert_ne!(
@@ -31,8 +31,9 @@ fn mainnet_genesis_and_chain_spec_match_the_current_structure() {
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 255, 255, 127, 32, 125, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 255, 255, 127, 32,
+        173, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     ];
     let block = genesis::genesis_block().unwrap();
     assert_eq!(codec::block_bytes(&block).unwrap(), expected);

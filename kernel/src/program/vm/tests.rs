@@ -71,6 +71,7 @@ fn issuance_code(register: &RegisterAssetRequest, mint: &MintAssetRequest) -> Ve
 fn issuance_is_versioned_bounded_validated_and_metered() {
     let register = RegisterAssetRequest {
         name: "LAUNCH".into(),
+        decimals: 5,
         max_supply: Unit::from_units(u64::MAX),
         initial_mint: Unit::from_units(1),
         nonce: 1,
@@ -100,6 +101,10 @@ fn issuance_is_versioned_bounded_validated_and_metered() {
         assert!(validate_code(&code[..length]).is_err());
     }
     for bad in [
+        RegisterAssetRequest {
+            decimals: crate::monetary::asset::MAX_ASSET_DECIMALS + 1,
+            ..register.clone()
+        },
         RegisterAssetRequest {
             name: "X".repeat(65),
             ..register.clone()
@@ -289,9 +294,6 @@ fn program_state_proposal_is_metered_and_rollback_restores_value() {
                 previous,
             }),
             extension: None,
-            shielded: None,
-            shielded_asset: None,
-            shielded_asset_shares: None,
         })
         .unwrap();
     assert_eq!(state.programs.program(&id).unwrap().state_value, 0);

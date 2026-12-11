@@ -3,6 +3,10 @@
 Status: design proposal. This document and its candidate vectors do not activate
 v2 hashing. Production continues to use the active v1 context tags.
 
+Chain-spec 13 uses independent global `u64` sequences for coin and asset share
+IDs. The former share/output hash contexts below remain reserved; changing hash
+framing does not replace those sequence IDs with hashes.
+
 ## Objective and limits
 
 Use one global hash-domain prefix and one implementation of SHA3-256 framing.
@@ -62,9 +66,9 @@ serialization failure and length overflow without returning a partial digest.
 | 12 | PoWSalt | `kernel/src/consensus/pow.rs` |
 | 13 | ProgramAccount | `crypto/src/program_id.rs` |
 | 14 | Asset | `kernel/src/monetary/asset.rs` |
-| 15 | Share | Asset share IDs |
-| 16 | Output | Native coin output IDs |
-| 17 | Emission | Emission hashes/origins and emission coin IDs |
+| 15 | Share | Reserved former asset share hash context |
+| 16 | Output | Reserved former coin output hash context |
+| 17 | Emission | Emission hashes/origins |
 | 18 | Raw | `crypto::hash_bytes`, including VM hashing |
 
 AccountState is derived RPC data; it is not the canonical ledger root. Raw is
@@ -88,7 +92,8 @@ pub fn hash_serialized<T: BorshSerialize>(
 ```
 
 Callers should prefer typed constructors such as `ProgramId::derive`,
-`CoinShare::from_output`, and block/header hash helpers. The generic hash entry
+`AssetContract::derive`, and block/header hash helpers. Coin and asset share IDs
+now use independent global `u64` sequences rather than hash constructors. The generic hash entry
 point exists in crypto; context selection stays beside each canonical type.
 `hash_bytes` uses Raw. A compatibility function name may be a re-export of the
 same implementation rather than another forwarding function.
@@ -101,7 +106,7 @@ PoW Argon2 parameters remain unchanged; its seed and salt hashes change.
 
 Every active XPARQ context changes digest under v2. Consequently genesis identity,
 chain-spec hash, block/header IDs, state roots, Merkle roots/proofs, transaction
-and operation IDs, ownership ProgramIds, code/asset/share IDs, authorization
+and operation IDs, ownership ProgramIds, code/asset IDs, authorization
 commitments and PoW change. AccountState fingerprints and Raw VM hash results
 also change.
 

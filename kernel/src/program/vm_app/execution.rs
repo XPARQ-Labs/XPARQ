@@ -32,6 +32,7 @@ pub(crate) fn apply(
         .filter(|o| o.output == Owner::Program(id))
         .try_fold(0u64, |sum, o| sum.checked_add(o.amount.as_zeno()))
         .ok_or(ExecutionError::ArithmeticOverflow)?;
+    let previous_next_coin_id = state.utxos.next_coin_id();
     let mut engine = Engine {
         state,
         apps,
@@ -99,6 +100,7 @@ pub(crate) fn apply(
         fuel_used: vm::MAX_CALL_FUEL - engine.fuel,
         quote,
         coin: CoinRollbackJournal {
+            previous_next_coin_id: Some(previous_next_coin_id),
             consumed_coins: engine.consumed.into_iter().collect(),
             created_coin_ids: engine.created.into_iter().collect(),
             burned: Zeno::ZERO,

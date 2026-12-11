@@ -5,7 +5,9 @@ use super::transaction::{
 use super::*;
 use extension::{
     asset_program::{
-        asset::{ASSET_DECIMALS, AssetContract, AssetOutput, Metadata, Share, Unit},
+        asset::{
+            ASSET_DECIMALS, AssetContract, AssetOutput, MAX_ASSET_DECIMALS, Metadata, Share, Unit,
+        },
         opcode::AssetOpcode,
         type_::{Burn, Mint, Register, Transfer},
     },
@@ -14,12 +16,47 @@ use extension::{
 
 use kernel::common::Owner;
 
-fn amount(args: &[String], name: &str) -> Result<Unit, String> {
+fn amount(args: &[String], name: &str, decimals: u8) -> Result<Unit, String> {
     parse_asset_display_amount(
         option(args, name).ok_or_else(|| format!("missing {name}"))?,
-        ASSET_DECIMALS,
+        decimals,
     )
     .map(Unit::from_units)
+}
+
+fn registration_decimals(args: &[String]) -> Result<u8, String> {
+    if !has_flag(args, "--decimals") {
+        return Ok(ASSET_DECIMALS);
+    }
+    let decimals = option(args, "--decimals")
+        .ok_or("missing --decimals value")?
+        .parse::<u8>()
+        .map_err(|_| format!("--decimals must be an integer from 0 to {MAX_ASSET_DECIMALS}"))?;
+    validate_decimals(decimals)?;
+    Ok(decimals)
+}
+
+fn validate_decimals(decimals: u8) -> Result<(), String> {
+    if decimals > MAX_ASSET_DECIMALS {
+        return Err(format!(
+            "asset decimals must be from 0 to {MAX_ASSET_DECIMALS}"
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn response_decimals(value: &serde_json::Value) -> Result<u8, String> {
+    let decimals = value["decimals"]
+        .as_u64()
+        .and_then(|value| u8::try_from(value).ok())
+        .ok_or("invalid or missing asset decimals in node response")?;
+    validate_decimals(decimals)?;
+    Ok(decimals)
+}
+
+fn asset_decimals(rpc: &str, asset: AssetContract) -> Result<u8, String> {
+    let info: serde_json::Value = http_get_json(rpc, &format!("/program/asset/{asset}"))?;
+    response_decimals(&info)
 }
 fn asset(args: &[String]) -> Result<AssetContract, String> {
     option(args, "--asset")
@@ -37,10 +74,10 @@ fn recipient(args: &[String]) -> Result<Owner, String> {
 pub(super) const MAX_PROGRAM_TRANSFER_RECIPIENTS: usize =
     extension::asset_program::opcode::MAX_ASSET_OUTPUTS - 1;
 
-fn transfer_outputs(args: &[String]) -> Result<Vec<AssetOutput>, String> {
+fn transfer_outputs(args: &[String], decimals: u8) -> Result<Vec<AssetOutput>, String> {
     let entries = repeated_options(args, "--output");
     if entries.is_empty() {
-        let output = AssetOutput::new(recipient(args)?, amount(args, "--amount")?);
+        let output = AssetOutput::new(recipient(args)?, amount(args, "--amount", decimals)?);
         if output.amount.is_zero() {
             return Err("transfer amount must be positive".into());
         }
@@ -61,7 +98,7 @@ fn transfer_outputs(args: &[String]) -> Result<Vec<AssetOutput>, String> {
                 .split_once('=')
                 .ok_or("expected --output PROGRAM_ID=AMOUNT")?;
             let owner = super::util::parse_owner(program_id)?;
-            let amount = Unit::from_units(parse_asset_display_amount(value, ASSET_DECIMALS)?);
+            let amount = Unit::from_units(parse_asset_display_amount(value, decimals)?);
             if amount.is_zero() {
                 return Err("transfer amounts must be positive".into());
             }
@@ -123,8 +160,13 @@ fn shares(
     Ok((inputs, total))
 }
 
-fn submit(args: &[String], wallet: LoadedWallet, call: ProgramCall) -> Result<(), String> {
-    submit_with_coin_outputs(args, wallet, call, Vec::new(), 0)
+fn submit(
+    args: &[String],
+    wallet: LoadedWallet,
+    call: ProgramCall,
+    anchor: kernel::crypto::BlockHash,
+) -> Result<(), String> {
+    submit_with_coin_outputs(args, wallet, call, Vec::new(), 0, anchor)
 }
 
 fn submit_with_coin_outputs(
@@ -133,6 +175,7 @@ fn submit_with_coin_outputs(
     call: ProgramCall,
     coin_outputs: Vec<CoinOutput>,
     coin_total: u64,
+    anchor: kernel::crypto::BlockHash,
 ) -> Result<(), String> {
     reject_manual_fee(args)?;
     extension::script::execute::decode_program(&call)
@@ -184,7 +227,8 @@ fn submit_with_coin_outputs(
         outputs,
         CoinCharges::new(Zeno::ONE),
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| e.to_string())?
+    .with_anchor(anchor);
     let dummy = AuthorizedProgramEnvelope::Program(Box::new(
         wallet.0.sign_program_call(call.clone(), payment)?,
     ));
@@ -237,7 +281,8 @@ fn submit_with_coin_outputs(
             outputs,
             CoinCharges::new(Zeno::from_zeno(fee)),
         )
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())?
+        .with_anchor(anchor);
         Ok(AuthorizedProgramEnvelope::Program(Box::new(
             wallet.0.sign_program_call(call.clone(), payment)?,
         )))
@@ -247,6 +292,11 @@ fn submit_with_coin_outputs(
 }
 
 pub(super) fn command(command: &str, args: &[String]) -> Result<(), String> {
+    if command != "program-register" && has_flag(args, "--decimals") {
+        return Err(
+            "--decimals can only be set at asset registration and cannot be changed".into(),
+        );
+    }
     if command == "program-account" {
         let id = option(args, "--program-id").ok_or("missing --program-id")?;
         let rpc = option(args, "--rpc").unwrap_or(default_rpc_addr());
@@ -261,12 +311,13 @@ pub(super) fn command(command: &str, args: &[String]) -> Result<(), String> {
     if command == "program-info" {
         let id = asset(args)?;
         let mut value: serde_json::Value = http_get_json(rpc, &format!("/program/asset/{id}"))?;
+        let decimals = response_decimals(&value)?;
         for field in ["max_supply", "supply", "total_minted", "total_burned"] {
             let units = value[field]
                 .as_str()
                 .ok_or("invalid asset metadata amount")?;
             value[field] =
-                serde_json::Value::String(super::cli::format_asset_amount(units, ASSET_DECIMALS)?);
+                serde_json::Value::String(super::cli::format_asset_amount(units, decimals)?);
         }
         super::cli::print_human_json(&value);
         return Ok(());
@@ -296,12 +347,14 @@ pub(super) fn command(command: &str, args: &[String]) -> Result<(), String> {
         return Err("--coin-output is only supported with program-transfer".into());
     }
     let wallet = load_wallet(option(args, "--wallet").unwrap_or(DEFAULT_WALLET_PATH))?;
+    let anchor = super::rpc::fetch_chain_anchor(rpc)?;
     let call = match command {
         "program-call" => vm_call(args)?,
         "program-register" => {
             let name = normalize_asset_name(option(args, "--name").ok_or("missing --name")?)?;
-            let max_supply = amount(args, "--max-supply")?;
-            let initial_mint = amount(args, "--initial-mint")?;
+            let decimals = registration_decimals(args)?;
+            let max_supply = amount(args, "--max-supply", decimals)?;
+            let initial_mint = amount(args, "--initial-mint", decimals)?;
             let authority = if has_flag(args, "--fixed-supply") {
                 ProgramId::ZERO
             } else {
@@ -311,11 +364,12 @@ pub(super) fn command(command: &str, args: &[String]) -> Result<(), String> {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_err(|e| e.to_string())?
                 .as_nanos() as u64;
-            let metadata = Metadata::new(
+            let metadata = Metadata::with_decimals(
                 name.clone(),
                 max_supply,
                 Owner::Program(wallet.program_id()),
                 Owner::Program(authority),
+                decimals,
             )
             .map_err(|e| e.to_string())?;
             let id = AssetContract::derive(&metadata, nonce).map_err(|e| e.to_string())?;
@@ -323,19 +377,21 @@ pub(super) fn command(command: &str, args: &[String]) -> Result<(), String> {
                 AssetOpcode::Register,
                 &Register {
                     name,
+                    decimals,
                     max_supply,
                     initial_mint,
                     mint_authority: Owner::Program(authority),
                     nonce,
                 },
             )?;
-            submit(args, wallet, call)?;
+            submit(args, wallet, call, anchor)?;
             println!("program asset: {id}");
             return Ok(());
         }
         "program-mint" => {
             let id = asset(args)?;
             let info: serde_json::Value = http_get_json(rpc, &format!("/program/asset/{id}"))?;
+            let decimals = response_decimals(&info)?;
             let nonce = info["mint_nonce"]
                 .as_u64()
                 .ok_or("invalid mint nonce")?
@@ -347,7 +403,7 @@ pub(super) fn command(command: &str, args: &[String]) -> Result<(), String> {
                     asset: id,
                     nonce,
                     recipient: recipient(args)?,
-                    amount: amount(args, "--amount")?,
+                    amount: amount(args, "--amount", decimals)?,
                 },
             )?
         }
@@ -356,7 +412,7 @@ pub(super) fn command(command: &str, args: &[String]) -> Result<(), String> {
             let mut outputs = if command == "program-consolidate" {
                 Vec::new()
             } else {
-                transfer_outputs(args)?
+                transfer_outputs(args, asset_decimals(rpc, id)?)?
             };
             let required = if command == "program-consolidate" {
                 None
@@ -394,7 +450,7 @@ pub(super) fn command(command: &str, args: &[String]) -> Result<(), String> {
         }
         "program-burn" => {
             let id = asset(args)?;
-            let burn = amount(args, "--amount")?;
+            let burn = amount(args, "--amount", asset_decimals(rpc, id)?)?;
             let (inputs, total) = shares(rpc, wallet.program_id(), id, Some(burn))?;
             encode(
                 AssetOpcode::Burn,
@@ -413,9 +469,9 @@ pub(super) fn command(command: &str, args: &[String]) -> Result<(), String> {
     if command == "program-transfer" {
         let (coin_outputs, coin_total) =
             super::transaction::parse_coin_output_options(args, "--coin-output")?;
-        submit_with_coin_outputs(args, wallet, call, coin_outputs, coin_total)
+        submit_with_coin_outputs(args, wallet, call, coin_outputs, coin_total, anchor)
     } else {
-        submit(args, wallet, call)
+        submit(args, wallet, call, anchor)
     }
 }
 
@@ -431,6 +487,7 @@ fn print_asset_balance(rpc: &str, asset: AssetContract, owner: ProgramId) -> Res
     let name = info["name"]
         .as_str()
         .ok_or("invalid asset metadata response")?;
+    let decimals = response_decimals(&info)?;
     let units = balance["balance"]
         .as_str()
         .ok_or("invalid asset balance response")?;
@@ -442,7 +499,7 @@ fn print_asset_balance(rpc: &str, asset: AssetContract, owner: ProgramId) -> Res
     println!("Program ID: {owner}");
     println!(
         "Balance: {} ({share_count} shares)",
-        super::cli::format_asset_amount(units, extension::asset_program::asset::ASSET_DECIMALS,)?
+        super::cli::format_asset_amount(units, decimals)?
     );
     Ok(())
 }
@@ -518,6 +575,7 @@ pub(super) fn normalize_asset_name(name: &str) -> Result<String, String> {
 }
 
 pub(super) fn parse_asset_display_amount(value: &str, decimals: u8) -> Result<u64, String> {
+    validate_decimals(decimals)?;
     if value.is_empty() || value.starts_with('+') || value.starts_with('-') {
         return Err("use a non-negative decimal amount".into());
     }
@@ -555,4 +613,100 @@ pub(super) fn parse_asset_display_amount(value: &str, decimals: u8) -> Result<u6
         .and_then(|units| units.checked_add(fractional_units))
         .ok_or_else(|| "amount exceeds the u128 range".to_string())?;
     u64::try_from(units).map_err(|_| "asset amount exceeds the u64 range".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).into()).collect()
+    }
+
+    #[test]
+    fn asset_precision_defaults_to_zero_and_is_only_set_at_registration() {
+        assert_eq!(registration_decimals(&[]), Ok(0));
+        assert_eq!(registration_decimals(&args(&["--decimals", "2"])), Ok(2));
+        assert_eq!(registration_decimals(&args(&["--decimals", "19"])), Ok(19));
+        for value in ["20", "255", "-1", "1.5", "abc"] {
+            assert!(registration_decimals(&args(&["--decimals", value])).is_err());
+        }
+        assert!(registration_decimals(&args(&["--decimals"])).is_err());
+        for action in [
+            "program-mint",
+            "program-transfer",
+            "program-burn",
+            "program-info",
+        ] {
+            assert!(
+                command(action, &args(&["--decimals", "2"]))
+                    .unwrap_err()
+                    .contains("cannot be changed")
+            );
+        }
+    }
+
+    #[test]
+    fn amounts_round_trip_at_each_precision_without_float_rounding() {
+        for decimals in 0..=MAX_ASSET_DECIMALS {
+            for units in [0, 1, 100, 9_007_199_254_740_993, u64::MAX] {
+                let display =
+                    super::super::cli::format_asset_amount(&units.to_string(), decimals).unwrap();
+                assert_eq!(parse_asset_display_amount(&display, decimals), Ok(units));
+            }
+        }
+        assert_eq!(parse_asset_display_amount("123", 0), Ok(123));
+        assert_eq!(parse_asset_display_amount("1.25", 2), Ok(125));
+        assert_eq!(
+            parse_asset_display_amount("0.0000000000000000001", 19),
+            Ok(1)
+        );
+        assert!(parse_asset_display_amount("1.5", 0).is_err());
+        assert!(parse_asset_display_amount("0.001", 2).is_err());
+        assert!(parse_asset_display_amount("18446744073709551616", 0).is_err());
+        assert!(parse_asset_display_amount("1.8446744073709551616", 19).is_err());
+        assert!(parse_asset_display_amount("1", 20).is_err());
+    }
+
+    #[test]
+    fn transfer_outputs_use_the_registered_precision() {
+        let recipient = "11".repeat(32);
+        let options = args(&["--output", &format!("{recipient}=1.25")]);
+        assert_eq!(
+            transfer_outputs(&options, 2).unwrap()[0].amount.as_units(),
+            125
+        );
+        assert_eq!(
+            transfer_outputs(&options, 8).unwrap()[0].amount.as_units(),
+            125_000_000
+        );
+        assert!(transfer_outputs(&options, 0).is_err());
+        let single = args(&["--to", &recipient, "--amount", "1.25"]);
+        assert_eq!(
+            transfer_outputs(&single, 2).unwrap()[0].amount.as_units(),
+            125
+        );
+        assert!(transfer_outputs(&single, 0).is_err());
+    }
+
+    #[test]
+    fn rpc_precision_must_be_explicit_and_within_bounds() {
+        assert_eq!(
+            response_decimals(&serde_json::json!({"decimals": 0})),
+            Ok(0)
+        );
+        assert_eq!(
+            response_decimals(&serde_json::json!({"decimals": 19})),
+            Ok(19)
+        );
+        for value in [
+            serde_json::json!({}),
+            serde_json::json!({"decimals": null}),
+            serde_json::json!({"decimals": "2"}),
+            serde_json::json!({"decimals": -1}),
+            serde_json::json!({"decimals": 20}),
+        ] {
+            assert!(response_decimals(&value).is_err());
+        }
+    }
 }

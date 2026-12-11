@@ -103,6 +103,8 @@ mod consensus_errors {
         InvalidEmission(EmissionError),
         InvalidDifficulty,
         UnexpectedDifficulty,
+        UnexpectedPoWKey,
+        PoWHistoryRequired,
         InvalidPoWParameters,
         PoWHashFailed,
         InvalidHeight,
@@ -123,6 +125,12 @@ mod consensus_errors {
                     f.write_str("block difficulty does not match expected difficulty")
                 }
                 Self::InvalidPoWParameters => f.write_str("proof-of-work parameters are invalid"),
+                Self::UnexpectedPoWKey => f.write_str(
+                    "proof-of-work key does not match the required historical key block",
+                ),
+                Self::PoWHistoryRequired => f.write_str(
+                    "historical chain context is required to validate this RandomX epoch key",
+                ),
                 Self::PoWHashFailed => f.write_str("proof-of-work hash failed"),
                 Self::InvalidHeight => f.write_str("block height does not extend tip"),
                 Self::InvalidPreviousHash => f.write_str("block previous hash does not match tip"),

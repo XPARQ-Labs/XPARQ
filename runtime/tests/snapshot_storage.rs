@@ -2,6 +2,12 @@
 
 // Compile the storage and snapshot modules as a focused integration target.
 // The node's older unit-test module is currently blocked by stale API fixtures.
+mod node {
+    pub(crate) fn log_info(message: impl AsRef<str>) {
+        println!("{}", message.as_ref());
+    }
+}
+
 #[path = "../src/miner.rs"]
 mod miner;
 
@@ -12,7 +18,7 @@ fn node_restarts_from_a_compact_snapshot() {
         common::{Height, Nonce},
         consensus::{
             apply_block, apply_genesis, expected_emission_for_height, expected_next_difficulty,
-            new_pow_memory, validate_emission,
+            new_pow_memory,
         },
         crypto::ProgramId,
         genesis::{EXPECTED_GENESIS_HASH, genesis_block},
@@ -45,9 +51,7 @@ fn node_restarts_from_a_compact_snapshot() {
         vec![],
     )
     .unwrap();
-    let (root, weight) = ledger.preview_block_commitments(&block).unwrap();
-    block.set_state_root(root);
-    block.set_block_weight(weight);
+    ledger.prepare_block_commitments(&mut block).unwrap();
     assert!(
         miner::mine_range(
             &mut block,
@@ -71,13 +75,17 @@ fn node_restarts_from_a_compact_snapshot() {
                 bytes: block_bytes(&block).unwrap(),
                 transactions: vec![],
                 activities: vec![],
+                coin_creations: if block.is_genesis() {
+                    vec![]
+                } else {
+                    vec![(None, vec![CoinShare::new(block.header.next_coin_id - 1)])]
+                },
             },
             &[],
         )
         .unwrap();
     }
-    let emission_id =
-        CoinShare::from_emission(&validate_emission(&block).unwrap().origin().into_bytes());
+    let emission_id = CoinShare::new(block.header.next_coin_id - 1);
     assert_eq!(
         storage::read_coin_origin(&directory, emission_id).unwrap(),
         Some(storage::CoinOrigin {
@@ -94,6 +102,11 @@ fn node_restarts_from_a_compact_snapshot() {
             bytes: block_bytes(block).unwrap(),
             transactions: vec![],
             activities: vec![],
+            coin_creations: if block.is_genesis() {
+                vec![]
+            } else {
+                vec![(None, vec![CoinShare::new(block.header.next_coin_id - 1)])]
+            },
         })
         .collect::<Vec<_>>();
     storage::rebuild_canonical_indexes_stream(&directory, || indexed.iter().cloned().map(Ok))
@@ -148,7 +161,7 @@ fn node_restarts_from_a_compact_snapshot() {
     // opening the fixture in a separate node process.
     let spare = directory.with_extension("cache-release");
     storage::snapshots_descending(&spare).unwrap();
-    let result = std::process::Command::new(env!("CARGO_BIN_EXE_node"))
+    let result = std::process::Command::new(env!("CARGO_BIN_EXE_xparq"))
         .arg("check")
         .arg(&directory)
         .output()
@@ -168,7 +181,7 @@ fn node_restarts_from_a_compact_snapshot() {
     assert!(output.contains("height: 1"), "{output}");
     assert!(output.contains("database: valid"), "{output}");
 
-    let full_check = std::process::Command::new(env!("CARGO_BIN_EXE_node"))
+    let full_check = std::process::Command::new(env!("CARGO_BIN_EXE_xparq"))
         .arg("check")
         .arg(&directory)
         .arg("--full")
@@ -212,7 +225,7 @@ fn node_restarts_from_a_compact_snapshot() {
     );
     assert_eq!(fallback, genesis_ledger);
 
-    let replacement = Block::from_protocol_operations(
+    let mut replacement = Block::from_protocol_operations(
         height,
         genesis.hash().unwrap(),
         block.header.target_bits,
@@ -224,12 +237,8 @@ fn node_restarts_from_a_compact_snapshot() {
         vec![],
     )
     .unwrap();
-    let replacement_id = CoinShare::from_emission(
-        &validate_emission(&replacement)
-            .unwrap()
-            .origin()
-            .into_bytes(),
-    );
+    replacement.header.next_coin_id = block.header.next_coin_id;
+    let replacement_id = CoinShare::new(replacement.header.next_coin_id - 1);
     let stored = [genesis, replacement]
         .into_iter()
         .map(|block| storage::StoredCanonicalBlock {
@@ -238,14 +247,17 @@ fn node_restarts_from_a_compact_snapshot() {
             bytes: block_bytes(&block).unwrap(),
             transactions: vec![],
             activities: vec![],
+            coin_creations: if block.is_genesis() {
+                vec![]
+            } else {
+                vec![(None, vec![CoinShare::new(block.header.next_coin_id - 1)])]
+            },
         })
         .collect::<Vec<_>>();
     storage::replace_blocks_and_mempool_stream(&directory, || stored.iter().cloned().map(Ok), &[])
         .unwrap();
-    assert_eq!(
-        storage::read_coin_origin(&directory, emission_id).unwrap(),
-        None
-    );
+    // Reorg reuses the namespace position; the index now describes the new branch.
+    assert_eq!(emission_id, replacement_id);
     assert_eq!(
         storage::read_coin_origin(&directory, replacement_id).unwrap(),
         Some(storage::CoinOrigin {
@@ -294,6 +306,7 @@ fn node_rejects_missing_chain_identity_on_restart_and_full_replay() {
             bytes: bytes.clone(),
             transactions: vec![],
             activities: vec![],
+            coin_creations: vec![],
         },
         &[],
     )
@@ -314,7 +327,7 @@ fn node_rejects_missing_chain_identity_on_restart_and_full_replay() {
     }
 
     for full in [false, true] {
-        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_node"));
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_xparq"));
         command.arg("check").arg(&directory);
         if full {
             command.arg("--full");
@@ -358,6 +371,7 @@ fn streaming_storage_failure_rolls_back_canonical_replacement() {
         bytes: block_bytes(&genesis).unwrap(),
         transactions: vec![],
         activities: vec![],
+        coin_creations: vec![],
     };
     storage::replace_blocks_and_mempool_stream(
         &directory,
@@ -403,6 +417,7 @@ fn recovery_snapshot_publishes_atomically_with_canonical_indexes_and_mempool() {
         bytes: block_bytes(&genesis).unwrap(),
         transactions: vec![],
         activities: vec![],
+        coin_creations: vec![],
     };
     storage::replace_blocks_and_mempool_stream(
         &directory,

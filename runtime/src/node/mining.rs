@@ -8,15 +8,13 @@ use std::{
 use super::*;
 use super::{config::*, gossip::*, mempool::*, state::*, util::*};
 
+#[cfg(test)]
+mod display_tests;
+
 pub(super) fn mining_loop(database: PathBuf, miner: ProgramId) {
-    INTERACTIVE_MINING.store(mining_dashboard_is_interactive(), Ordering::Relaxed);
     let workers = configured_mining_workers();
-    log_node(format!(
-        "mining: workers={workers} pow_memory_mib_per_worker={} total_pow_memory_mib={}",
-        kernel::consensus::POW_ARGON2_MEMORY_KIB / 1024,
-        u64::from(kernel::consensus::POW_ARGON2_MEMORY_KIB / 1024) * workers as u64,
-    ));
-    println!("mining_state: ready workers={workers}");
+    log_mining_configuration(workers);
+    log_info(format!("mining_state: ready workers={workers}"));
     loop {
         match mine_next_block_database(&database, miner, workers) {
             Ok(()) => {}
@@ -27,6 +25,15 @@ pub(super) fn mining_loop(database: PathBuf, miner: ProgramId) {
             }
         }
     }
+}
+
+fn log_mining_configuration(workers: usize) {
+    log_node(format!(
+        "mining: algorithm={} workers={workers} randomx_mode={} estimated_pow_memory_mib={}",
+        kernel::consensus::POW_ALGORITHM,
+        crate::miner::MINING_MODE,
+        crate::miner::estimated_mining_memory_mib(workers),
+    ));
 }
 
 const MAX_MINING_WORKERS: usize = 8;
@@ -98,9 +105,7 @@ fn build_mining_candidate(
     let mempool = read_pending_operations(database)?;
     let operations = select_block_operations(&ledger, miner, &mempool)?;
     // `candidate_operation_block` previews the complete ledger transition,
-    // including program-call structure, signatures, shielded proofs, and
-    // accounting. Replaying the mempool separately here repeated expensive
-    // shielded proof verification before that authoritative validation.
+    // including program-call structure, signatures, and accounting.
     let block = candidate_operation_block(&ledger, miner, operations.clone())?;
     block
         .validate_structure()
@@ -141,7 +146,7 @@ fn persist_mined_block(
         .collect::<Result<BTreeSet<_>, _>>()?;
     let remaining =
         reconcile_pending_operations(&ledger, read_pending_operations(database)?, &included);
-    persist_block_and_pending(database, &block, &remaining)?;
+    persist_block_and_pending(database, &ledger, &block, &remaining)?;
     let _ = update_ledger_cache(database, ledger)?;
     notify_gossip();
     print_mined_block(&block, state_burn, &created_at);
@@ -282,13 +287,47 @@ struct LatestMinedBlock {
 static RECENT_NODE_LOGS: OnceLock<Mutex<VecDeque<String>>> = OnceLock::new();
 static MINING_DASHBOARD: OnceLock<Mutex<MiningDashboard>> = OnceLock::new();
 static INTERACTIVE_MINING: AtomicBool = AtomicBool::new(false);
+static DASHBOARD_OUTPUT: Mutex<DashboardOutput> = Mutex::new(DashboardOutput {
+    initialized: false,
+    last_render: None,
+});
+
+struct DashboardOutput {
+    initialized: bool,
+    last_render: Option<Instant>,
+}
 
 fn mining_dashboard_is_interactive() -> bool {
     std::io::stdout().is_terminal() && std::env::var("TERM").is_ok_and(|term| term != "dumb")
 }
 
-pub(super) fn log_node(message: impl AsRef<str>) {
+pub(super) fn start_mining_dashboard() {
+    INTERACTIVE_MINING.store(mining_dashboard_is_interactive(), Ordering::Relaxed);
+    render_mining_dashboard_now(true);
+}
+
+pub(crate) fn log_info(message: impl AsRef<str>) {
+    if INTERACTIVE_MINING.load(Ordering::Relaxed) {
+        record_node_activity(message.as_ref());
+        render_mining_dashboard();
+    } else {
+        println!("{}", message.as_ref());
+    }
+}
+
+pub(crate) fn log_node(message: impl AsRef<str>) {
     let message = message.as_ref();
+    record_node_activity(message);
+    let interactive = INTERACTIVE_MINING.load(Ordering::Relaxed);
+    if !interactive || !std::io::stderr().is_terminal() {
+        eprintln!("{message}");
+    }
+    if interactive {
+        render_mining_dashboard();
+    }
+}
+
+fn record_node_activity(message: &str) {
     if let Ok(mut logs) = RECENT_NODE_LOGS
         .get_or_init(|| Mutex::new(VecDeque::new()))
         .lock()
@@ -297,11 +336,6 @@ pub(super) fn log_node(message: impl AsRef<str>) {
         while logs.len() > 5 {
             logs.pop_front();
         }
-    }
-    if !INTERACTIVE_MINING.load(Ordering::Relaxed) {
-        eprintln!("{message}");
-    } else {
-        render_mining_dashboard();
     }
 }
 
@@ -337,8 +371,164 @@ fn format_hash_rate(rate: f64) -> String {
     }
 }
 
+// Fixed rows keep status, block history and node activity in the same positions.
+// Keep the frame shorter than a standard 80x24 terminal.
+fn dashboard_lines(dashboard: &MiningDashboard, recent_logs: &[String]) -> Vec<String> {
+    let progress = &dashboard.progress;
+    let border = format!("+{}+", "-".repeat(76));
+    let mut lines = vec![
+        border.clone(),
+        format!("|{:^76}|", "XPARQ  /  MINING STATUS"),
+        border.clone(),
+        format!(
+            "  Status {:<20}  Candidate height {}",
+            if progress.phase.is_empty() {
+                "STARTING"
+            } else {
+                &progress.phase
+            },
+            progress.height,
+        ),
+        format!(
+            "  Workers {:<19}  Hash rate {}",
+            progress.workers,
+            format_hash_rate(progress.hash_rate),
+        ),
+        format!(
+            "  Template {} ops / {} weight / {:.2} ms",
+            progress.operations, progress.weight, progress.template_ms,
+        ),
+        format!(
+            "  Search {} hashes / {:.1} s / target bits {}",
+            progress.hashes, progress.elapsed_secs, progress.target,
+        ),
+        format!(
+            "  Refreshes {}  /  RandomX {} ~{} MiB",
+            progress.stale_templates,
+            crate::miner::MINING_MODE,
+            crate::miner::estimated_mining_memory_mib(progress.workers),
+        ),
+        border.clone(),
+    ];
+    if let Some(latest) = &dashboard.latest {
+        lines.push(format!(
+            "  Last block #{} / {}",
+            latest.height, latest.created_at,
+        ));
+        lines.push(format!(
+            "  Nonce {} / Reward {} XPQ / Burn {} zeno",
+            latest.nonce,
+            format_xpq(u128::from(latest.subsidy)),
+            latest.state_burn,
+        ));
+        lines.push(format!("  Hash {}", latest.hash));
+    } else {
+        lines.extend([
+            "  Waiting for first local block...".into(),
+            String::new(),
+            String::new(),
+        ]);
+    }
+    lines.extend([
+        format!(
+            "  Session blocks {} / Gross subsidy {} XPQ",
+            dashboard.blocks,
+            format_xpq(dashboard.subsidy),
+        ),
+        border,
+        "  RECENT LOCAL BLOCKS (UTC)             HEIGHT      WEIGHT    OPS".into(),
+    ]);
+    for index in 0..3 {
+        lines.push(
+            dashboard
+                .recent
+                .get(index)
+                .map_or_else(String::new, |block| format!("  {block}")),
+        );
+    }
+    lines.push("  RECENT NODE ACTIVITY".into());
+    for index in 0..2 {
+        lines.push(
+            recent_logs
+                .get(index)
+                .map_or_else(String::new, |log| format!("  {log}")),
+        );
+    }
+    lines.push("  Hash rate is local PoW throughput. Ctrl+C to stop.".into());
+    lines
+        .into_iter()
+        .map(|line| dashboard_text(&line))
+        .collect()
+}
+
+fn dashboard_text(text: &str) -> String {
+    // Peer/error messages must not inject terminal controls, extra rows or wide glyphs.
+    let mut chars = text.chars();
+    let mut line: String = chars
+        .by_ref()
+        .take(78)
+        .map(|ch| {
+            if ch.is_ascii_graphic() || ch == ' ' {
+                ch
+            } else {
+                ' '
+            }
+        })
+        .collect();
+    if chars.next().is_some() {
+        line.truncate(75);
+        line.push_str("...");
+    }
+    line
+}
+
+fn write_dashboard_frame(
+    output: &mut impl Write,
+    lines: &[String],
+    color: bool,
+) -> std::io::Result<()> {
+    // No line feeds: even a short terminal must never scroll. Autowrap is disabled
+    // only for this write and restored before flushing, so narrow windows clip rows.
+    write!(output, "\x1b[?7l")?;
+    // CUP clamps rows below the viewport. Draw upwards so optional lower sections
+    // cannot overwrite the core status rows when the window is short.
+    for (index, line) in lines.iter().enumerate().rev() {
+        let style = if !color {
+            ""
+        } else {
+            match index {
+                0..=2 | 8 | 13 => "\x1b[1;36m",
+                3 => "\x1b[1;32m",
+                9 => "\x1b[1;33m",
+                _ => "",
+            }
+        };
+        let reset = if color { "\x1b[0m" } else { "" };
+        write!(output, "\x1b[{};1H\x1b[2K{style}{line}{reset}", index + 1)?;
+    }
+    // Leave the cursor below the panel for Ctrl+C or a completed mine-block command.
+    write!(output, "\x1b[?7h\x1b[{};1H", lines.len() + 1)?;
+    output.flush()
+}
+
 fn render_mining_dashboard() {
+    render_mining_dashboard_now(false);
+}
+
+fn render_mining_dashboard_now(force: bool) {
     if !INTERACTIVE_MINING.load(Ordering::Relaxed) {
+        return;
+    }
+    // Serialize snapshots and output together so concurrent logs cannot redraw an
+    // older frame after a newer one. Limit redraws when low difficulty mines fast.
+    let Ok(mut terminal) = DASHBOARD_OUTPUT.lock() else {
+        return;
+    };
+    if !force
+        && terminal
+            .last_render
+            .is_some_and(|last| last.elapsed() < Duration::from_millis(100))
+    {
         return;
     }
     let dashboard = MINING_DASHBOARD
@@ -351,105 +541,17 @@ fn render_mining_dashboard() {
     let recent_logs = RECENT_NODE_LOGS
         .get_or_init(|| Mutex::new(VecDeque::new()))
         .lock()
-        .map(|logs| {
-            logs.iter()
-                .rev()
-                .take(3)
-                .map(|message| {
-                    let mut line: String = message.chars().take(74).collect();
-                    if message.chars().count() > 74 {
-                        line.push_str("...");
-                    }
-                    line
-                })
-                .collect::<Vec<_>>()
-        })
+        .map(|logs| logs.iter().rev().take(2).cloned().collect::<Vec<_>>())
         .unwrap_or_default();
-
+    let lines = dashboard_lines(&dashboard, &recent_logs);
     let color = std::env::var_os("NO_COLOR").is_none();
-    let cyan = if color { "\x1b[1;36m" } else { "" };
-    let green = if color { "\x1b[1;32m" } else { "" };
-    let yellow = if color { "\x1b[1;33m" } else { "" };
-    let reset = if color { "\x1b[0m" } else { "" };
-    let progress = &dashboard.progress;
-    let border = format!("+{}+", "-".repeat(78));
     let mut output = std::io::stdout().lock();
-    let _ = write!(output, "\x1b[H\x1b[2J");
-    let _ = writeln!(output, "{cyan}{border}{reset}");
-    let _ = writeln!(output, "|{:^78}|", "XPARQ  /  MINING STATUS");
-    let _ = writeln!(output, "{cyan}{border}{reset}");
-    let _ = writeln!(
-        output,
-        "  Status           {green}{:<20}{reset}  Candidate height  {}",
-        progress.phase, progress.height,
-    );
-    let _ = writeln!(
-        output,
-        "  Workers          {:<20}  Hash rate         {}",
-        progress.workers,
-        format_hash_rate(progress.hash_rate),
-    );
-    let _ = writeln!(
-        output,
-        "  Template         {:>4} operations  {:>8} weight  built in {:.2} ms",
-        progress.operations, progress.weight, progress.template_ms,
-    );
-    let _ = writeln!(
-        output,
-        "  Search           {:>12} hashes  {:>8.1} s  target bits {}",
-        progress.hashes, progress.elapsed_secs, progress.target,
-    );
-    let _ = writeln!(
-        output,
-        "  Template refreshes {:<5}  PoW memory {:>4} MiB",
-        progress.stale_templates,
-        progress.workers * (kernel::consensus::POW_ARGON2_MEMORY_KIB as usize / 1024),
-    );
-    if let Some(latest) = &dashboard.latest {
-        let _ = writeln!(output, "{border}");
-        let _ = writeln!(
-            output,
-            "  {yellow}Last block #{} persisted at {}{reset}",
-            latest.height, latest.created_at,
-        );
-        let _ = writeln!(output, "  Nonce {}", latest.nonce);
-        let _ = writeln!(output, "  Hash  {}", latest.hash);
-        let _ = writeln!(
-            output,
-            "  Reward {} XPQ  |  State burn {} zeno",
-            format_xpq(u128::from(latest.subsidy)),
-            latest.state_burn,
-        );
+    if !terminal.initialized {
+        let _ = write!(output, "\x1b[2J");
+        terminal.initialized = true;
     }
-    let _ = writeln!(output, "{border}");
-    let _ = writeln!(
-        output,
-        "  Session blocks {:<8}  Gross subsidy {} XPQ",
-        dashboard.blocks,
-        format_xpq(dashboard.subsidy),
-    );
-    if !dashboard.recent.is_empty() {
-        let _ = writeln!(output, "\n  RECENT LOCAL BLOCKS  /  newest first");
-        let _ = writeln!(
-            output,
-            "  {:<24}  {:>12}  {:>10}  {:>5}",
-            "CREATED (UTC)", "HEIGHT", "WEIGHT", "OPS"
-        );
-        for recent in &dashboard.recent {
-            let _ = writeln!(output, "  {recent}");
-        }
-    }
-    if !recent_logs.is_empty() {
-        let _ = writeln!(output, "\n  RECENT NODE ACTIVITY");
-        for line in recent_logs {
-            let _ = writeln!(output, "  {line}");
-        }
-    }
-    let _ = writeln!(
-        output,
-        "{border}\n  Hash rate is local PoW throughput. Ctrl+C to stop."
-    );
-    let _ = output.flush();
+    let _ = write_dashboard_frame(&mut output, &lines, color);
+    terminal.last_render = Some(Instant::now());
 }
 
 fn format_xpq(zeno: u128) -> String {
@@ -493,7 +595,6 @@ fn format_timestamp(time: SystemTime) -> String {
 // Refresh on each persisted block. Redirected logs remain append-only.
 fn print_mined_block(block: &Block, state_burn: u64, created_at: &str) {
     let stdout = std::io::stdout();
-    let terminal = stdout.is_terminal();
     let height = block.height().0;
     let hash = block
         .hash()
@@ -504,7 +605,7 @@ fn print_mined_block(block: &Block, state_burn: u64, created_at: &str) {
         .map_or(0, |emission| emission.subsidy.as_zeno());
     let operations = block.operations().len();
     let weight = block.block_weight();
-    let interactive = terminal && mining_dashboard_is_interactive();
+    let interactive = INTERACTIVE_MINING.load(Ordering::Relaxed);
     if !interactive {
         let mut output = stdout.lock();
         let _ = writeln!(
@@ -547,11 +648,14 @@ fn print_mined_block(block: &Block, state_burn: u64, created_at: &str) {
 }
 
 pub(super) fn mine_one_block(path: Option<&str>, miner: &str) -> Result<(), String> {
-    INTERACTIVE_MINING.store(mining_dashboard_is_interactive(), Ordering::Relaxed);
     let database = database_path(path);
     let miner = parse_program_id(miner)?;
+    start_mining_dashboard();
     let workers = configured_mining_workers();
-    mine_next_block_database(&database, miner, workers)
+    log_mining_configuration(workers);
+    let result = mine_next_block_database(&database, miner, workers);
+    render_mining_dashboard_now(true);
+    result
 }
 
 pub(super) fn select_block_operations(
@@ -589,7 +693,7 @@ pub(super) fn candidate_operation_block(
     );
     let previous = ledger.tip_hash().ok_or("canonical genesis is missing")?;
     let difficulty = expected_next_difficulty(&ledger.chain).map_err(|error| error.to_string())?;
-    let subsidy = expected_next_emission(ledger, &operations)?;
+    let subsidy = expected_next_emission(ledger, miner, &operations)?;
     let mut block = Block::from_protocol_operations(
         height,
         previous,
@@ -599,24 +703,20 @@ pub(super) fn candidate_operation_block(
         operations,
     )
     .map_err(|error| error.to_string())?;
-    let (state_root, block_weight) = ledger
-        .preview_block_commitments(&block)
+    block.header.pow_key = kernel::consensus::expected_next_pow_key(&ledger.chain)
         .map_err(|error| error.to_string())?;
-    block.set_state_root(state_root);
-    block.set_block_weight(block_weight);
+    ledger
+        .prepare_block_commitments(&mut block)
+        .map_err(|error| error.to_string())?;
     Ok(block)
 }
 
 pub(super) fn expected_next_emission(
     ledger: &Ledger,
+    miner: ProgramId,
     operations: &[kernel::operation::BlockOperation],
 ) -> Result<Zeno, String> {
-    let height = Height(
-        ledger
-            .tip_height()
-            .map_or(0, |height| height.0.saturating_add(1)),
-    );
-
-    kernel::consensus::expected_emission_for_operations(height, operations)
+    ledger
+        .expected_next_emission(miner, operations)
         .map_err(|error| error.to_string())
 }

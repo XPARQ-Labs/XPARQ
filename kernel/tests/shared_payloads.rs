@@ -129,12 +129,11 @@ fn cloned_blocks_share_payload_until_mutation_without_changing_wire_bytes() {
         deploy,
         payment: CoinTransition::coin(
             owner,
-            vec![CoinShare::from_bytes([1; 32])],
+            vec![CoinShare::from_sequence(1)],
             vec![CoinOutput::new(owner, Zeno::ONE)],
         )
         .unwrap(),
         authorization: AccountAuthorization {
-            salt: [0; 16],
             public_key: seed.public_key(),
             signature: seed.sign(&[0; 32]),
         },

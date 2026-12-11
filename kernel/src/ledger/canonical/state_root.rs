@@ -11,8 +11,6 @@ impl LedgerState {
             coin,
             programs,
             extensions,
-            shielded,
-            shielded_assets,
             root_cache: _,
         } = self;
         let base_lengths = [
@@ -24,44 +22,15 @@ impl LedgerState {
         let base = base_lengths.into_iter().try_fold(0u64, |sum, len| {
             sum.checked_add(len).ok_or(crypto::CodecError::EncodeFailed)
         })?;
-        let empty_native = shielded == &crate::shielded::ShieldedPoolState::default();
-        let with_native = if empty_native && shielded_assets.is_empty() {
-            base
-        } else {
-            let native_len = canonical_length(shielded)?;
-            let asset_len = canonical_length(shielded_assets)?;
-            base.checked_add(native_len)
-                .and_then(|len| len.checked_add(asset_len))
-                .ok_or(crypto::CodecError::EncodeFailed)?
-        };
-        Ok(with_native)
+        Ok(base)
     }
 
     pub(crate) fn hash_canonical_state(&self) -> Result<StateRoot, LedgerError> {
-        if self.shielded == crate::shielded::ShieldedPoolState::default()
-            && self.shielded_assets.is_empty()
-        {
-            return Ok(StateRoot(
-                domain_serialized(
-                    HashDomain::ProtocolState,
-                    self.canonical_encoded_len()?,
-                    &(&self.utxos, &self.coin, &self.programs, &self.extensions),
-                )?
-                .into_bytes(),
-            ));
-        }
         Ok(StateRoot(
             domain_serialized(
                 HashDomain::ProtocolState,
                 self.canonical_encoded_len()?,
-                &(
-                    &self.utxos,
-                    &self.coin,
-                    &self.programs,
-                    &self.extensions,
-                    &self.shielded,
-                    &self.shielded_assets,
-                ),
+                &(&self.utxos, &self.coin, &self.programs, &self.extensions),
             )?
             .into_bytes(),
         ))
@@ -76,8 +45,8 @@ impl LedgerState {
             && self.programs.is_empty()
             && self.coin.total_mined.is_zero()
             && self.coin.total_burned.is_zero()
-            && self.shielded == crate::shielded::ShieldedPoolState::default()
-            && self.shielded_assets.is_empty()
+            && self.utxos.next_coin_id() == 1
+            && self.extensions.assets.next_share_id() == 1
         {
             return Ok(StateRoot::ZERO);
         }

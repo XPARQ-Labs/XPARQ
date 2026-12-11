@@ -5,6 +5,7 @@ use borsh::{BorshDeserialize, BorshSerialize};
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct Register {
     pub name: String,
+    pub decimals: u8,
     pub max_supply: Unit,
     pub initial_mint: Unit,
     pub mint_authority: Owner,

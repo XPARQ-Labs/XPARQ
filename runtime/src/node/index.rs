@@ -119,6 +119,10 @@ fn ensure_persistent_indexes(path: &Path, ledger: &Ledger) -> Result<(), String>
         return Ok(());
     }
 
+    for (height, _) in ledger.chain.headers() {
+        let block = super::state::canonical_block(path, ledger, *height)?;
+        super::journal::archive_coin_creations(path, ledger, &block)?;
+    }
     let blocks = || {
         ledger.chain.headers().map(|(height, _)| {
             let block = super::state::canonical_block(path, ledger, *height)?;
@@ -135,6 +139,7 @@ fn ensure_persistent_indexes(path: &Path, ledger: &Ledger) -> Result<(), String>
                     .collect::<Result<Vec<_>, String>>()?,
 
                 activities: stored_program_activities(&block)?,
+                coin_creations: super::journal::coin_creations(path, ledger, &block)?,
             })
         })
     };

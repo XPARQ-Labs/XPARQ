@@ -1,10 +1,4 @@
-use std::{
-    fs,
-    io::{self, Write},
-    path::Path,
-    str::FromStr,
-    sync::OnceLock,
-};
+use std::{fs, path::Path, str::FromStr, sync::OnceLock};
 
 use kernel::monetary::coin::{CoinOutput, CoinShare, Zeno};
 use kernel::{
@@ -99,6 +93,7 @@ struct NodeBurnResponse {
 struct AccountAssetBalance {
     asset: String,
     name: String,
+    decimals: u8,
     #[serde(default)]
     balance: Option<String>,
     #[serde(default)]
@@ -117,12 +112,6 @@ struct AccountUtxo {
     id: String,
     amount: u64,
     reserved: bool,
-}
-
-struct WalletAccountInputCandidates {
-    salt: kernel::crypto::AccountSalt,
-    program_id: ProgramId,
-    utxos: Vec<AccountUtxo>,
 }
 
 #[derive(Deserialize)]
@@ -157,22 +146,27 @@ struct SubmitTransactionResponse {
 const MAX_CONSOLIDATION_INPUTS: usize = 1_000;
 
 pub fn run(mut args: Vec<String>) -> Result<(), String> {
-    let result = match args.first().map(String::as_str) {
-        None | Some("menu") | Some("interactive") => interactive_menu(),
+    let result = reject_removed_account_options(&args).and_then(|()| match args.first().map(String::as_str) {
+        None | Some("help") | Some("--help") | Some("-h") => {
+            print_help();
+            Ok(())
+        }
+        Some("menu") | Some("interactive") => {
+            Err("interactive mode was removed; use xparq commands".into())
+        }
         Some("new") => create_wallet(&args[1..]),
         Some("restore") => restore_wallet(&args[1..]),
-        Some(command @ ("accounts" | "account-add" | "account-use")) => {
-            manage_accounts(command, &args[1..])
-        }
+        Some("accounts" | "account-add" | "account-use") => Err(
+            "salt-based account commands were removed; each mnemonic and signature scheme has one Program ID".into(),
+        ),
         Some("program-id") => print_program_id(&args[1..]),
         Some("balance") => print_balance(&args[1..]),
         Some("history") => print_history(&args[1..]),
         Some("utxos") | Some("utxo-tracker") => print_utxo_tracker(&args[1..]),
         Some("sign-spend") => sign_spend(&args[1..]),
+        Some("send") => sign_spend(&args[1..]),
         Some("consolidate") => consolidate_coin_utxos(&args[1..]),
-
-        #[cfg(feature = "shielded")]
-        Some(command) if command.starts_with("shielded-") => shielded::command(command, &args[1..]),
+        Some("scan") => scan::scan(&args[1..]),
 
         Some(command) if command.starts_with("program-") => program::command(command, &args[1..]),
 
@@ -180,12 +174,8 @@ pub fn run(mut args: Vec<String>) -> Result<(), String> {
             println!("wallet {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
-        Some("help") | Some("--help") | Some("-h") => {
-            print_help();
-            Ok(())
-        }
         Some(command) => Err(format!("unknown command `{command}`")),
-    };
+    });
     args.zeroize();
     result
 }
@@ -195,6 +185,7 @@ mod cli;
 mod deploy;
 mod history;
 mod rpc;
+mod scan;
 mod transaction;
 mod util;
 mod utxo;
@@ -202,8 +193,11 @@ mod wallet_file;
 
 use wallet_file::{load_wallet, write_account_wallet};
 
-use cli::{create_wallet, interactive_menu, manage_accounts, print_program_id, restore_wallet};
-use util::{format_amount, has_flag, option, parse_amount, print_help, repeated_options};
+use cli::{create_wallet, print_program_id, restore_wallet};
+use util::{
+    format_amount, has_flag, option, parse_amount, print_help, reject_removed_account_options,
+    repeated_options,
+};
 
 use balance::print_balance;
 use history::print_history;
@@ -218,5 +212,3 @@ use history::{parse_history_limit, validate_history_cursor};
 mod tests;
 
 mod program;
-#[cfg(feature = "shielded")]
-mod shielded;

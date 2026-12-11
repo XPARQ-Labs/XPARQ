@@ -3,7 +3,8 @@ use crate::{
     common::Height,
     consensus::{
         ConsensusError, PoWTarget, ValidatedEmission, authorize_emission,
-        expected_difficulty_for_height, verify_pow, verify_pow_with_memory,
+        expected_difficulty_for_height, expected_pow_key, pow_key_anchor_height, validate_pow_key,
+        verify_pow, verify_pow_with_memory,
     },
 };
 
@@ -34,8 +35,8 @@ where
     state.commit_validated_block(validated)
 }
 
-/// Apply using a caller-owned consensus-sized PoW buffer. Every proof is still
-/// verified afresh; the buffer only avoids repeated allocations.
+/// Apply using a caller-owned light-mode RandomX context. Every proof is still
+/// recomputed; the context reuses the epoch cache and the verification VM.
 pub fn apply_block_with_pow_memory<State>(
     state: &mut State,
     block: Block,
@@ -134,6 +135,14 @@ fn validate_for_apply(
         })?;
 
     if !block.is_genesis() {
+        let expected_key = expected_pow_key(block.height().0, |height| {
+            chain
+                .header(&Height(height))
+                .ok_or(ConsensusError::InvalidPreviousHash)?
+                .hash()
+                .map_err(|_| ConsensusError::Serialization)
+        })?;
+        validate_pow_key(&block.header, expected_key)?;
         let expected_difficulty = expected_difficulty(chain, block.height())?;
 
         if enforce_pow {
@@ -255,6 +264,8 @@ impl Consensus {
         Ok(())
     }
 
+    /// Validate a bootstrap-era block from tip metadata. Later epochs require
+    /// `validate_next_block_on_chain` so their key can be checked against ancestry.
     pub fn validate_next_block(
         &self,
         block: &Block,
@@ -266,7 +277,24 @@ impl Consensus {
 
         self.validate_next_block_linkage(block, tip_height, tip_hash)?;
 
+        if pow_key_anchor_height(block.height().0) != 0 {
+            return Err(ConsensusError::PoWHistoryRequired);
+        }
+        validate_pow_key(&block.header, Hash::ZERO)?;
+
         Self::validate_pow_at_target_bits(block, expected_difficulty)
+    }
+
+    /// Full next-block admission using canonical target and historical-key rules.
+    pub fn validate_next_block_on_chain(
+        &self,
+        block: &Block,
+        chain: &Chain,
+    ) -> Result<(), ConsensusError> {
+        if !chain.has_blocks() {
+            return Err(ConsensusError::GenesisRequired);
+        }
+        validate_block_for_apply(block, chain).map(|_| ())
     }
 
     pub fn validate_next_block_with_tip(
@@ -323,6 +351,8 @@ impl Consensus {
         self.validate_claimed_pow(block)
     }
 
+    /// Check the claimed proof at the supplied target only. This does not verify
+    /// ancestry or the historical epoch key; use canonical block admission for that.
     pub fn validate_pow_at_target_bits(
         block: &Block,
         expected_target_bits: u32,
@@ -334,6 +364,7 @@ impl Consensus {
         Self::with_expected_target_bits(expected_target_bits)?.validate_claimed_pow(block)
     }
 
+    /// Check a claimed proof only; the caller must validate the historical key.
     pub fn validate_claimed_pow(&self, block: &Block) -> Result<(), ConsensusError> {
         verify_pow(&block.header, block.target_bits())
     }

@@ -36,11 +36,11 @@ for output in args.output:
         parser.error(f'invalid output {output!r}; use PROGRAM_ID=POSITIVE_RAW_UNITS')
     if len(recipient_bytes) != 32:
         parser.error(f'recipient in {output!r} must contain exactly 32 bytes')
-    if not 0 < amount < 1 << 128:
-        parser.error(f'amount in {output!r} must be a positive u128')
+    if not 0 < amount < 1 << 64:
+        parser.error(f'amount in {output!r} must be a positive u64')
     payload.append(0)  # Borsh Owner::Program tag
     payload += recipient_bytes
-    payload += amount.to_bytes(16, 'little')
+    payload += amount.to_bytes(8, 'little')
 if len(payload) > 4096:
     parser.error('encoded outputs exceed the 4096-byte VM input limit')
 print(payload.hex())

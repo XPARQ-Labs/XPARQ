@@ -13,19 +13,42 @@ pub struct CoinUtxo {
     pub owner: Owner,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, BorshSerialize)]
+#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize)]
 pub struct UtxoSet {
     // Staged states share branches; writes detach only the affected paths.
     coins: StateMap<CoinShare, CoinUtxo>,
     total_value: Zeno,
+    next_coin_id: u64,
     #[borsh(skip)]
     by_owner: StateMap<Owner, StateMap<CoinShare, ()>>,
+}
+
+impl Default for UtxoSet {
+    fn default() -> Self {
+        Self {
+            coins: StateMap::default(),
+            total_value: Zeno::ZERO,
+            next_coin_id: 1,
+            by_owner: StateMap::default(),
+        }
+    }
 }
 
 impl BorshDeserialize for UtxoSet {
     fn deserialize_reader<R: std::io::Read>(reader: &mut R) -> std::io::Result<Self> {
         let coins = BTreeMap::<CoinShare, CoinUtxo>::deserialize_reader(reader)?;
         let total_value = Zeno::deserialize_reader(reader)?;
+        let next_coin_id = u64::deserialize_reader(reader)?;
+        if next_coin_id == 0
+            || coins
+                .keys()
+                .any(|id| id.sequence() == 0 || id.sequence() >= next_coin_id)
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "coin IDs must precede the nonzero allocation counter",
+            ));
+        }
         let mut by_owner: StateMap<Owner, StateMap<CoinShare, ()>> = StateMap::default();
         for (&id, coin) in &coins {
             by_owner.entry(coin.owner).or_default().insert(id, ());
@@ -33,6 +56,7 @@ impl BorshDeserialize for UtxoSet {
         Ok(Self {
             coins: coins.into(),
             total_value,
+            next_coin_id,
             by_owner,
         })
     }
@@ -43,18 +67,19 @@ impl UtxoSet {
         let Self {
             coins,
             total_value,
+            next_coin_id,
             by_owner: _,
         } = self;
         // All owners have the sole Program variant, so every entry has equal width.
         let width = crypto::canonical_length(&(
-            CoinShare::from_bytes([0; crypto::HASH_SIZE]),
+            CoinShare::from_sequence(0),
             CoinUtxo {
                 amount: Zeno::ZERO,
                 owner: Owner::Program(crypto::ProgramId::ZERO),
             },
         ))?;
         crypto::canonical_fixed_map_length(coins.len(), width)?
-            .checked_add(crypto::canonical_length(total_value)?)
+            .checked_add(crypto::canonical_length(&(total_value, next_coin_id))?)
             .ok_or(crypto::CodecError::EncodeFailed)
     }
 
@@ -62,9 +87,12 @@ impl UtxoSet {
         let Self {
             coins,
             total_value,
+            next_coin_id,
             by_owner: _,
         } = self;
-        coins.shares_root(&other.coins) && *total_value == other.total_value
+        coins.shares_root(&other.coins)
+            && *total_value == other.total_value
+            && *next_coin_id == other.next_coin_id
     }
     pub fn coin(&self, id: &CoinShare) -> Option<&CoinUtxo> {
         self.coins.get(id)
@@ -74,6 +102,42 @@ impl UtxoSet {
         self.total_value
     }
 
+    pub const fn next_coin_id(&self) -> u64 {
+        self.next_coin_id
+    }
+
+    /// Allocate a new coin ID in canonical execution order.
+    pub(crate) fn create_coin(&mut self, coin: CoinUtxo) -> Result<CoinShare, Error> {
+        let id = CoinShare::from_sequence(self.next_coin_id);
+        self.next_coin_id.checked_add(1).ok_or(Error::IdOverflow)?;
+        self.insert_coin(id, coin)?;
+        Ok(id)
+    }
+
+    /// Restore the allocator only after all outputs allocated since `next` were removed.
+    pub(crate) fn restore_next_coin_id(&mut self, next: u64) -> Result<(), Error> {
+        if next == 0
+            || next > self.next_coin_id
+            || self
+                .coins
+                .iter_from(&CoinShare::from_sequence(next))
+                .next()
+                .is_some()
+        {
+            return Err(Error::InvalidCoinId);
+        }
+        self.next_coin_id = next;
+        Ok(())
+    }
+
+    pub(crate) fn coin_ids_from(&self, sequence: u64) -> impl Iterator<Item = CoinShare> + '_ {
+        self.coins
+            .iter_from(&CoinShare::from_sequence(sequence))
+            .map(|(&id, _)| id)
+    }
+
+    /// Restore an existing output, or seed an explicit ID in kernel fixtures.
+    /// New consensus outputs must use `create_coin`.
     pub(crate) fn insert_coin(&mut self, id: CoinShare, coin: CoinUtxo) -> Result<(), Error> {
         if coin.amount.is_zero() {
             return Err(Error::ZeroAmount);
@@ -81,6 +145,12 @@ impl UtxoSet {
         if self.coins.contains_key(&id) {
             return Err(Error::CoinCollision);
         }
+        if id.sequence() == 0 {
+            return Err(Error::InvalidCoinId);
+        }
+        let next_coin_id = self
+            .next_coin_id
+            .max(id.sequence().checked_add(1).ok_or(Error::IdOverflow)?);
 
         let total_value = self
             .total_value
@@ -90,6 +160,7 @@ impl UtxoSet {
         self.coins.insert(id, coin);
         self.by_owner.entry(coin.owner).or_default().insert(id, ());
         self.total_value = total_value;
+        self.next_coin_id = next_coin_id;
 
         Ok(())
     }
@@ -150,6 +221,8 @@ pub enum Error {
     ZeroAmount,
     NotFound,
     CoinCollision,
+    InvalidCoinId,
+    IdOverflow,
     ValueOverflow,
     ValueUnderflow,
 }
@@ -160,6 +233,8 @@ impl fmt::Display for Error {
             Self::ZeroAmount => f.write_str("coin UTXO amount must be nonzero"),
             Self::NotFound => f.write_str("UTXO was not found"),
             Self::CoinCollision => f.write_str("coin UTXO ID already exists"),
+            Self::InvalidCoinId => f.write_str("coin UTXO ID or allocation counter is invalid"),
+            Self::IdOverflow => f.write_str("coin UTXO ID space is exhausted"),
             Self::ValueOverflow => f.write_str("coin UTXO total value overflowed"),
             Self::ValueUnderflow => f.write_str("coin UTXO total value underflowed"),
         }
@@ -181,9 +256,60 @@ mod invariant_tests {
     }
 
     fn id(value: u64) -> CoinShare {
-        let mut bytes = [0; crypto::HASH_SIZE];
-        bytes[..8].copy_from_slice(&value.to_le_bytes());
-        CoinShare::from_bytes(bytes)
+        CoinShare::from_sequence(value)
+    }
+
+    #[test]
+    fn allocator_survives_spends_snapshots_and_exhaustion_without_reusing_ids() {
+        let mut set = UtxoSet::default();
+        assert_eq!(set.next_coin_id(), 1);
+        let first = set.create_coin(coin(10)).unwrap();
+        let second = set.create_coin(coin(20)).unwrap();
+        assert_eq!((first.sequence(), second.sequence()), (1, 2));
+        set.consume_coin(&second).unwrap();
+        let encoded = borsh::to_vec(&set).unwrap();
+        assert_eq!(encoded.len() as u64, set.canonical_encoded_len().unwrap());
+        let mut restored = UtxoSet::try_from_slice(&encoded).unwrap();
+        assert_eq!(restored.next_coin_id(), 3);
+        let before = restored.clone();
+        assert_eq!(restored.create_coin(coin(0)), Err(Error::ZeroAmount));
+        assert_eq!(restored, before);
+        assert_eq!(
+            restored.create_coin(coin(u64::MAX)),
+            Err(Error::ValueOverflow)
+        );
+        assert_eq!(restored, before);
+        assert_eq!(restored.create_coin(coin(30)).unwrap().sequence(), 3);
+        restored.consume_coin(&id(3)).unwrap();
+        restored.restore_next_coin_id(3).unwrap();
+        assert_eq!(restored, set);
+
+        let mut full = UtxoSet::default();
+        full.insert_coin(id(u64::MAX - 1), coin(1)).unwrap();
+        let before = full.clone();
+        assert_eq!(full.create_coin(coin(1)), Err(Error::IdOverflow));
+        assert_eq!(full, before);
+        assert_eq!(
+            full.insert_coin(id(u64::MAX), coin(1)),
+            Err(Error::IdOverflow)
+        );
+        assert_eq!(full, before);
+    }
+
+    #[test]
+    fn invalid_serialized_counters_and_rewinds_are_rejected() {
+        let mut set = UtxoSet::default();
+        set.create_coin(coin(1)).unwrap();
+        let before = set.clone();
+        assert_eq!(set.restore_next_coin_id(1), Err(Error::InvalidCoinId));
+        assert_eq!(set.restore_next_coin_id(3), Err(Error::InvalidCoinId));
+        assert_eq!(set, before);
+        for counter in [0_u64, 1] {
+            let bytes = borsh::to_vec(&(&set.coins, set.total_value, counter)).unwrap();
+            assert!(UtxoSet::try_from_slice(&bytes).is_err());
+        }
+        assert_eq!(set.insert_coin(id(0), coin(1)), Err(Error::InvalidCoinId));
+        assert_eq!(set, before);
     }
 
     #[test]
@@ -241,7 +367,7 @@ mod invariant_tests {
                 random ^= random >> 7;
                 random ^= random << 17;
                 if random & 1 == 0 || model.is_empty() {
-                    let key = id(step);
+                    let key = id(step + 1);
                     let mut value = coin(random % 10_000 + 1);
                     value.owner = Owner::Program(crypto::ProgramId([(random % 8 + 1) as u8; 32]));
                     set.insert_coin(key, value).unwrap();
@@ -279,7 +405,10 @@ mod invariant_tests {
                 let total: u64 = model.values().map(|value| value.amount.as_zeno()).sum();
                 assert_eq!(set.total_value().as_zeno(), total);
                 let encoded = borsh::to_vec(&set).unwrap();
-                assert_eq!(encoded, borsh::to_vec(&(&model, set.total_value)).unwrap());
+                assert_eq!(
+                    encoded,
+                    borsh::to_vec(&(&model, set.total_value, set.next_coin_id)).unwrap()
+                );
                 assert_eq!(UtxoSet::try_from_slice(&encoded).unwrap(), set);
             }
         }
@@ -294,7 +423,7 @@ mod invariant_tests {
             let mut owner = [0; 32];
             owner[..8].copy_from_slice(&(index % 1_000).to_le_bytes());
             set.insert_coin(
-                id(index),
+                id(index + 1),
                 CoinUtxo {
                     amount: Zeno::ONE,
                     owner: Owner::Program(crypto::ProgramId(owner)),
@@ -341,7 +470,7 @@ mod invariant_tests {
         for size in [20_000u64, 100_000] {
             let mut set = UtxoSet::default();
             for key in 0..size {
-                set.insert_coin(id(key), coin(1)).unwrap();
+                set.insert_coin(id(key + 1), coin(1)).unwrap();
             }
             // Previous implementation: whole-map COW plus whole owner index COW.
             let coins = Arc::new(
@@ -383,7 +512,7 @@ mod invariant_tests {
             let (baseline_coins, baseline_index) = baseline.unwrap();
             assert_eq!(
                 borsh::to_vec(&result).unwrap(),
-                borsh::to_vec(&(baseline_coins, set.total_value)).unwrap()
+                borsh::to_vec(&(baseline_coins, set.total_value, result.next_coin_id)).unwrap()
             );
             assert_eq!(
                 result

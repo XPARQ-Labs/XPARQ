@@ -13,10 +13,12 @@ pub(super) fn settle(
     state: &mut LedgerState,
     actor: Owner,
     result: &ExecutionResult,
-    origin: [u8; crypto::HASH_SIZE],
     selected: Option<&[CoinShare]>,
 ) -> Result<CoinRollbackJournal, StateError> {
-    let mut coin = CoinRollbackJournal::default();
+    let mut coin = CoinRollbackJournal {
+        previous_next_coin_id: Some(state.utxos.next_coin_id()),
+        ..CoinRollbackJournal::default()
+    };
     if let Some(request) = result.coin_transfer {
         let mut total = Zeno::ZERO;
         let mut inputs = Vec::new();
@@ -64,9 +66,8 @@ pub(super) fn settle(
         if !change.is_zero() {
             outputs.push((actor, change));
         }
-        for (index, (owner, amount)) in outputs.into_iter().enumerate() {
-            let share = CoinShare::from_output(&origin, index as u32);
-            state.utxos.insert_coin(share, CoinUtxo { owner, amount })?;
+        for (owner, amount) in outputs {
+            let share = state.utxos.create_coin(CoinUtxo { owner, amount })?;
             coin.created_coin_ids.push(share);
         }
     }

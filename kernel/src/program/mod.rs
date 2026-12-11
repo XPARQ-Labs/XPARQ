@@ -21,7 +21,7 @@ pub use coin_transition::{CoinCharges, CoinTransition, CoinTransitionCommitment}
 pub use deploy::*;
 pub use preparation::{
     PreparedProgramInvocation, program_created_state_weight,
-    program_created_state_weight_with_applications, program_created_state_weight_with_ledger,
+    program_created_state_weight_with_applications,
 };
 pub use registry::*;
 
@@ -89,7 +89,8 @@ mod phase3_bounds_tests {
     fn in_memory_oversized_transition_is_rejected() {
         let intent = CoinTransition {
             signer: ProgramId::ZERO,
-            inputs: vec![CoinShare::from_bytes([1; crypto::HASH_SIZE]); MAX_PROGRAM_ITEMS + 1],
+            anchor: crypto::BlockHash::ZERO,
+            inputs: vec![CoinShare::from_sequence(1); MAX_PROGRAM_ITEMS + 1],
             outputs: vec![],
             charges: CoinCharges::default(),
         };

@@ -27,13 +27,13 @@ impl LedgerState {
 
         intent: &CoinTransition,
 
-        commitment: AuthorizationCommitment,
+        _commitment: AuthorizationCommitment,
 
         block_miner: ProgramId,
     ) -> Result<CoinRollbackJournal, StateError> {
         self.execute_coin_program_with_applications(
             intent,
-            commitment,
+            _commitment,
             block_miner,
             crate::program::application::Applications::default().executor(),
         )
@@ -46,28 +46,10 @@ impl LedgerState {
         block_miner: ProgramId,
         applications: &dyn crate::program::application::ApplicationExecutor,
     ) -> Result<CoinRollbackJournal, StateError> {
-        self.execute_coin_program_with_shielded_delta(
-            intent,
-            commitment,
-            block_miner,
-            0,
-            applications,
-        )
-    }
-
-    pub(super) fn execute_coin_program_with_shielded_delta(
-        &mut self,
-        intent: &CoinTransition,
-        commitment: AuthorizationCommitment,
-        block_miner: ProgramId,
-        shielded_delta: i128,
-        applications: &dyn crate::program::application::ApplicationExecutor,
-    ) -> Result<CoinRollbackJournal, StateError> {
         self.execute_coin_program_with_checkpoint_and_applications(
             intent,
             commitment,
             block_miner,
-            shielded_delta,
             |_| Ok(()),
             applications,
         )
@@ -89,7 +71,6 @@ impl LedgerState {
             intent,
             commitment,
             block_miner,
-            0,
             checkpoint,
             crate::program::application::Applications::default().executor(),
         )
@@ -98,13 +79,15 @@ impl LedgerState {
     fn execute_coin_program_with_checkpoint_and_applications(
         &mut self,
         intent: &CoinTransition,
-        commitment: AuthorizationCommitment,
+        _commitment: AuthorizationCommitment,
         block_miner: ProgramId,
-        shielded_delta: i128,
         mut checkpoint: impl FnMut(TransitionPoint) -> Result<(), StateError>,
         applications: &dyn crate::program::application::ApplicationExecutor,
     ) -> Result<CoinRollbackJournal, StateError> {
-        let mut journal = CoinRollbackJournal::default();
+        let mut journal = CoinRollbackJournal {
+            previous_next_coin_id: Some(self.utxos.next_coin_id()),
+            ..CoinRollbackJournal::default()
+        };
 
         let result = (|| {
             let (inputs, outputs) = intent.coin_parts().ok_or(StateError::InvalidTransition)?;
@@ -128,22 +111,8 @@ impl LedgerState {
                 .try_fold(intent.charges.miner_fee.as_zeno(), |total, (_, amount)| {
                     total.checked_add(*amount).ok_or(StateError::AmountOverflow)
                 })?;
-            let (unshielded, shielded) = if shielded_delta < 0 {
-                (
-                    u64::try_from(shielded_delta.unsigned_abs())
-                        .map_err(|_| StateError::AmountOverflow)?,
-                    0,
-                )
-            } else {
-                (
-                    0,
-                    u64::try_from(shielded_delta).map_err(|_| StateError::AmountOverflow)?,
-                )
-            };
             let expected_burn = input_total
-                .checked_add(unshielded)
-                .and_then(|amount| amount.checked_sub(output_total))
-                .and_then(|amount| amount.checked_sub(shielded))
+                .checked_sub(output_total)
                 .ok_or(StateError::InvalidTransition)?;
             let allowed_inputs = inputs.iter().copied().collect();
             let mut host = KernelCoinHost {
@@ -156,21 +125,18 @@ impl LedgerState {
 
                 journal: &mut journal,
 
-                commitment,
-
                 output_count: outputs.len(),
 
                 checkpoint: &mut checkpoint,
             };
 
             applications
-                .execute_coin_with_shielded_delta(
+                .execute_coin(
                     &mut host,
                     inputs,
                     &outputs,
                     block_miner,
                     intent.charges.miner_fee.as_zeno(),
-                    shielded_delta,
                 )
                 .map_err(|error| match error {
                     crate::program::system::coin_program::TransferError::Host(error) => error,
@@ -214,8 +180,6 @@ struct KernelCoinHost<'a, F> {
 
     journal: &'a mut CoinRollbackJournal,
 
-    commitment: AuthorizationCommitment,
-
     output_count: usize,
 
     checkpoint: &'a mut F,
@@ -249,6 +213,9 @@ impl<F: FnMut(TransitionPoint) -> Result<(), StateError>>
     }
 
     fn create(&mut self, index: u32, owner: Owner, amount: u64) -> Result<(), StateError> {
+        if index as usize != self.journal.created_coin_ids.len() {
+            return Err(StateError::InvalidTransition);
+        }
         let expected = if let Some(output) = self.outputs.get(index as usize) {
             *output
         } else if index as usize == self.outputs.len() && self.miner_fee != 0 {
@@ -259,16 +226,11 @@ impl<F: FnMut(TransitionPoint) -> Result<(), StateError>>
         if expected != (owner, amount) {
             return Err(StateError::InvalidTransition);
         }
-        let id = CoinShare::from_output(self.commitment.as_bytes(), index);
+        let id = self.state.utxos.create_coin(CoinUtxo {
+            amount: Zeno::from_zeno(amount),
 
-        self.state.utxos.insert_coin(
-            id,
-            CoinUtxo {
-                amount: Zeno::from_zeno(amount),
-
-                owner,
-            },
-        )?;
+            owner,
+        })?;
 
         self.journal.created_coin_ids.push(id);
 

@@ -4,11 +4,12 @@ Normal restart can reuse a locally persisted validation checkpoint. The node
 still streams every body through the snapshot height, checks its encoding and
 structure, reconstructs chain linkage, restores bounded body caches, and audits
 snapshot supply, registry, root and journal coverage. It skips historical
-Argon2id only after matching the exact encoded prefix to its checkpoint. Tail
+RandomX verification only after matching the exact encoded prefix to its
+checkpoint. Tail
 blocks are admitted and executed normally.
 
 The checkpoint lives in the additive `snapshot_validation_checkpoints` redb
-table. It records validation version 1, genesis hash, chain-spec hash, snapshot
+table. It records validation version 2, genesis hash, chain-spec hash, snapshot
 height, tip hash, SHA3 fingerprint of the stored snapshot bytes, and a chained
 fingerprint of every encoded body from genesis through that height. Its version
 must be bumped if admission rules change without a chain-spec change. These are
@@ -26,8 +27,10 @@ preserve an old checkpoint, and retention deletes both records together.
 If no checkpoint matches, normal startup falls back to full genesis execution
 and PoW verification. Within the current chain identity, successful replay
 upgrades older snapshot/checkpoint records even below the periodic snapshot
-interval. Databases from previous chain specifications are rejected; chain-spec 7
-requires a fresh database. Existing databases must retain all three identity
+interval. Databases from previous chain specifications are rejected; the
+RandomX chain-spec 10 revision requires a fresh database. Preserve the old
+Argon2id data directory and use a separate path for this revision; no database
+is reset automatically. See [RandomX compatibility](RANDOMX.md#protocol-and-storage-compatibility). Existing databases must retain all three identity
 fields: schema version, genesis hash and chain-spec hash. Missing identity fields
 are rejected without rewriting metadata or stored history, including with
 `check --full`. Only a database with no existing tables can receive a new identity;
@@ -61,10 +64,11 @@ PoW), PoW time, supply audit, registry checks, state root, and total time.
 
 The integration fixture compares identical one-block histories using freshly
 decoded snapshots, so memoized roots do not hide root/audit work. An initial
-measurement was about 2.48 seconds for the single historical PoW check, versus
+measurement, recorded before the RandomX migration, was about 2.48 seconds for
+the single historical PoW check, versus
 0.05 milliseconds for the in-memory trusted history stage. The fixture is tiny
-and cache-warm; these values do not predict end-to-end large-database restart
-times. Restart still reads the complete prefix and reconstructs indexes;
+and cache-warm; these values do not establish RandomX performance or predict
+end-to-end large-database restart times. Restart still reads the complete prefix and reconstructs indexes;
 snapshot publication also scans that prefix under the write transaction.
 
 ## Regression coverage

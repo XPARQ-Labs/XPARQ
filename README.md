@@ -24,7 +24,7 @@ The project is organized around a small set of components:
 - `kernel` — consensus, ledger, transactions, native coin, and Program execution integration
 - `extension` — unified monetary application for coin and asset operations
 - `runtime` — node, P2P networking, synchronization, storage, mining, and RPC
-- `wallet` — local wallet and CLI
+- `wallet` — signing library linked into the node CLI
 - `devkit` — XPVM assembler and isolated local development workflows
 - `docs` — protocol and RPC documentation
 - `depend` — vendored or project-pinned dependencies
@@ -45,8 +45,8 @@ from normal node/wallet builds and node storage.
 
 Coins and assets use a single ownership type: `Owner::Program(ProgramId)`.
 A Program ID is 32 bytes, displayed as 64 hexadecimal characters. Wallets derive
-their ID from the signature policy, signature scheme, public key and 16-byte
-account salt; public keys appear in spending proofs. Wallet accounts require no deployment or stored
+their ID from the signature-policy v4 domain, signature scheme and public key;
+public keys appear in spending proofs. Wallet accounts require no deployment or stored
 public-key record. Deployed contracts have their own Program IDs and can hold
 and transfer coins and assets through the VM.
 
@@ -66,13 +66,14 @@ XPARQ currently requires:
 - Git
 - Rust **1.99.0** (selected by `rust-toolchain.toml`; rustup installs it when needed)
 - Cargo
+- CMake and a C/C++ build toolchain for the vendored RandomX library
 - A supported 64-bit operating system
 
 On Debian/Ubuntu, install common build tools:
 
 ```bash
 sudo apt update
-sudo apt install -y git curl build-essential pkg-config
+sudo apt install -y git curl build-essential pkg-config cmake
 ```
 
 Install Rust with `rustup` if it is not already installed:
@@ -98,23 +99,23 @@ cd XPARQ
 
 ## Build
 
-Build the node and wallet in release mode:
+Build the node and wallet commands together:
 
 ```bash
-cargo build --release -p node -p wallet
+cargo build --release -p node
 ```
 
-The binaries will be available at:
+The runtime binary is available at:
 
 ```text
 target/release/node
-target/release/wallet
+target/release/node
 ```
 
 For development builds:
 
 ```bash
-cargo build -p node -p wallet
+cargo build -p node
 ```
 
 ## Run a node
@@ -165,9 +166,9 @@ Ctrl+C
 ### Desktop GUI (GPUI)
 
 The optional [desktop console](gui/README.md) provides node/miner settings,
-Start/Stop controls, live node logs, RPC status and a Wallet tab for wallet
-creation, balances, history, UTXOs and reviewed XPQ transfers. It can also monitor an
-existing node without opening its database. Desktop dependencies are built
+Start/Stop controls, live node logs and RPC status. It can also monitor an
+existing node without opening its database. Wallet actions are available through
+the `node` command-line interface. Desktop dependencies are built
 separately from the node workspace.
 
 ```bash
@@ -240,13 +241,7 @@ Mining requires a recipient Program ID.
 First create a wallet:
 
 ```bash
-./target/release/wallet new
-```
-
-Or open the interactive wallet:
-
-```bash
-./target/release/wallet
+./target/release/node new
 ```
 
 The wallet displays its 64-character hexadecimal Program ID after creation.
@@ -276,14 +271,22 @@ You can combine mining with peers:
 
 Mining uses a bounded set of CPU workers. By default, it reserves at least one
 logical CPU for node services when available and uses at most four workers.
-Override the count with `XPARQ_MINING_THREADS` (1–8); each worker uses 128 MiB
-for PoW.
+Override the count with `XPARQ_MINING_THREADS` (1–8). RandomX mining always uses
+fast mode: workers share one approximately 2,080 MiB dataset and its 256 MiB
+initialization cache, with about 2 MiB of scratchpad per worker plus VM overhead.
+These figures exclude ledger, mempool, network and database memory.
 
 ```bash
-XPARQ_MINING_THREADS=4 ./target/release/node run \
+XPARQ_MINING_THREADS=4 ./target/release/xparq run \
   --peer xparqnode.duckdns.org:6677 \
   --miner <PROGRAM_ID>
 ```
+
+Mining returns an error if its full dataset cannot be allocated or initialized;
+it does not fall back to light mining. PoW verification, header synchronization
+and replay automatically use light contexts with a shared roughly 256 MiB cache.
+See [RandomX rules and operation](docs/RANDOMX.md) for key epochs, memory costs
+and compatibility.
 
 When mining is active, the node prints:
 
@@ -304,7 +307,7 @@ Weight is the consensus block weight; subsidy is gross emission in XPQ;
 state burn is the block's total native protocol burn in zeno (archival plus state
 growth); operations count all non-emission block operations. Compact target is
 the header's decimal target bits, not a relative difficulty multiplier. Session
-totals count locally mined blocks in the current process, not wallet balance.
+totals count locally mined blocks in the current process, not node balance.
 Mining progress logs report hash rate, template preparation time, worker count,
 and template refreshes. P2P logs report handshake and sync stage durations,
 downloaded block bytes, and applied blocks. The outbound supervisor allows two
@@ -478,129 +481,46 @@ The raw OpenAPI document is available at:
 http://127.0.0.1:6666/openapi.json
 ```
 
-## Wallet
+## Wallet commands
 
-Start the interactive wallet:
-
-```bash
-./target/release/wallet
-```
-
-The current interactive menu includes:
-
-```text
-XPARQ Wallet
-1. Create Wallet
-2. Import Wallet
-3. Show Program ID
-4. Show Balance
-5. Transaction History
-6. UTXO
-7. Transfer
-8. Batch Transfer
-9. Consolidate UTXOs
-10. Explorer
-11. Program Assets
-12. Deploy Program
-13. Manage Accounts
-14. Mempool
-15. Fee Policy
-16. Program State
-17. Coin Origin
-18. Program Account by ID
-19. Exit
-```
-
-**Transfer** sends XPQ to one recipient. **Batch Transfer** can split XPQ coin
-and/or a Program asset among multiple recipients in one signed transaction.
-
-### Create a wallet
-
-Interactive:
+Wallet operations run through the `node` executable; there is no separate wallet
+binary or interactive menu. Build it with:
 
 ```bash
-./target/release/wallet
+cargo build --release -p node
 ```
 
-Or CLI:
+Create or restore a wallet, then print its Program ID:
 
 ```bash
-./target/release/wallet new
+./target/release/node new --wallet wallet.dat
+./target/release/node restore --mnemonic "YOUR MNEMONIC PHRASE" --account mldsa44 --wallet restored-wallet.dat
+./target/release/node program-id --wallet wallet.dat
 ```
 
-The default wallet file is:
+New wallets default to the `mldsa44` signature scheme and 24 mnemonic words.
+Back up the recovery phrase privately. Wallet files use version 3; older files
+are rejected and require the recovery procedure in [wallet recovery](wallet_migration.md).
 
-```text
-wallet.dat
-```
-
-A custom wallet path can be supplied:
+Check a balance or history, track UTXOs, and send XPQ:
 
 ```bash
-./target/release/wallet new \
-  --wallet my-wallet.dat
+./target/release/node balance --wallet wallet.dat --rpc 127.0.0.1:6666
+./target/release/node history --wallet wallet.dat --rpc 127.0.0.1:6666
+./target/release/node utxos --wallet wallet.dat --rpc 127.0.0.1:6666
+./target/release/node send --to PROGRAM_ID --amount 1 --wallet wallet.dat --rpc 127.0.0.1:6666
+./target/release/node consolidate --wallet wallet.dat --rpc 127.0.0.1:6666
 ```
 
-By default, wallet creation uses the `mldsa44` signature account.
+Use `--offline` to print signed transaction bytes without submitting them. Batch
+XPQ transfers use repeated `--output PROGRAM_ID=AMOUNT` options. `node scan addr
+PROGRAM_ID` prints account activity, while `node scan hash TRANSACTION_HASH`
+prints transaction details. Both accept `--rpc ADDRESS`.
 
-Available signature accounts currently include (see [signature parameters](docs/SIGNATURE_SCHEMES.md)):
-
-```text
-mldsa44
-mldsa65
-mldsa87
-slhdsa-shake128s
-slhdsa-shake192s
-slhdsa-shake256s
-```
-
-Example:
-
-```bash
-./target/release/wallet new \
-  --account mldsa44 \
-  --wallet wallet.dat
-```
-
-> [!IMPORTANT]
-> Back up the mnemonic shown during wallet creation. Anyone with access to the mnemonic may be able to control the wallet.
-
-### Show wallet Program ID
-
-```bash
-./target/release/wallet program-id \
-  --wallet wallet.dat
-```
-
-This command replaces `wallet address`. Transfer recipients use the same
-64-character Program ID in `--to`; `program:<PROGRAM_ID>` is also accepted.
-
-### Restore a wallet
-
-Restore the mnemonic with the original signature scheme into a new wallet file:
-
-```bash
-./target/release/wallet restore \
-  --mnemonic "YOUR MNEMONIC PHRASE" \
-  --account mldsa44 \
-  --wallet restored-wallet.dat
-```
-
-Current wallet files use the binary `wallet.dat` container and store version 2 data including `program_id`, the selected account salt,
-and a list of account salts. One key can control several separate account ProgramIds. Older files containing `address` are
-not converted automatically. Restoring preserves the signing keys, but derives
-a new Program ID under the current policy domain. It does not migrate funds
-from an older chain.
-
-### Show balance
-
-With the mainnet RPC running locally:
-
-```bash
-./target/release/wallet balance \
-  --wallet wallet.dat \
-  --rpc 127.0.0.1:6666
-```
+The `program-*` commands cover asset registration, minting, transfer, burning,
+consolidation, bytecode deployment, and program calls. Their flags and examples
+are in [wallet usage](wallet/README.md). Commands accept `--wallet PATH` and
+`--rpc ADDRESS`; the defaults are `wallet.dat` and the network's local RPC.
 
 ## Network modes
 
@@ -617,7 +537,7 @@ Only one network mode should be selected for a build.
 Mainnet is enabled by default:
 
 ```bash
-cargo build --release -p node -p wallet
+cargo build --release -p node
 ```
 
 Defaults:
@@ -713,16 +633,15 @@ bytes with `node submit-deploy [data-dir] <hex>` or `POST /program/deploy`
 structure before signing and returns the next-block program ID, exact protocol
 burn, and authorization commitment. The owner signs the commitment and pays
 the quoted burn plus a relay fee. The operation mempool persists deploys and
-the miner includes them in blocks. The wallet can build and sign deploys:
+the miner includes them in blocks. The node CLI can build and sign deploys:
 
 ```bash
-wallet program-deploy --code program.xpvm --nonce 1 --wallet wallet.dat --rpc 127.0.0.1:6666
+node program-deploy --code program.xpvm --nonce 1 --wallet wallet.dat --rpc 127.0.0.1:6666
 ```
 
-The wallet selects available coin inputs, obtains the exact protocol burn,
+The wallet library selects available coin inputs, obtains the exact protocol burn,
 calculates the miner fee, signs the final payment and submits it. Use
-`--offline` to print the signed Borsh hex instead. The interactive wallet menu
-also has **Deploy Program**. `program-register` creates an asset through a
+`--offline` to print the signed Borsh hex instead. `program-register` creates an asset through a
 ProgramCall; it is separate from bytecode deployment.
 
 A lower-level Rust payload builder is in
@@ -792,9 +711,9 @@ verification. This local trust policy does not authenticate a copied database;
 use `check --full` for imported data. Restore logs report stage timings and the
 number of PoW checks. See [restart validation](docs/RESTART_VALIDATION.md).
 
-New snapshots use version 3. Legacy snapshots trigger full replay on production
-startup; version 2 is not
-accepted. A snapshot must match chain identity, checksum and canonical state.
+New snapshots use version 4. Older snapshot formats are rejected and trigger
+full replay on production startup within the current chain identity. A snapshot
+must match chain identity, checksum and canonical state.
 The canonical block log remains required for startup and reorganization.
 
 ### Minimum remote chain work and weight
@@ -845,7 +764,7 @@ existing database.
 
 ## Useful development commands
 
-Validation and synchronization reuse the PoW working buffer across a batch and
+Validation and synchronization reuse a light RandomX context across a batch and
 append committed blocks without cloning the full chain history. Block execution
 reuses one private state across its transactions; asset operations and quotes
 use the touched entries instead of copying entire asset tables. See
@@ -915,6 +834,10 @@ is enforced separately from the Burn operation.
 Assets live in kernel-owned Program state and use the wallet `program-*`
 commands. Runtime installs `extension::SystemApplications` for validation and
 execution. One Program signature binds the asset operation and its XPQ payment.
+Each asset selects its permanent `decimals` at creation (default `0`); use
+`program-register --decimals 0..19` when fractions are needed. Asset amounts and
+supply limits remain integer `u64` base units. Wallet commands read the asset's
+precision for input and display; XPQ retains its 8 decimal places.
 Legacy asset transactions, combined spends and `asset-*` commands have been
 removed.
 
@@ -927,49 +850,51 @@ transfer, burn and consolidation instructions.
 
 All monetary Program calls carry `CoinTransition` with `CoinCharges { miner_fee }`.
 The miner fee is credited to the block miner as a separate UTXO. From height
-1,100,001, eligible fees also reduce net tail emission under FOTE; the block
+1,200,001, eligible fees also reduce net tail emission under FOTE; the block
 protocol burn remains applied to the gross subsidy. Transaction protocol burn
 is the verified difference between XPQ inputs, program-owned outputs and the
 miner fee. Coin outputs encode the recipient Program ID.
 
-### Several accounts from one wallet key
+### One signature account per wallet
 
-The default signature account uses a zero salt. Adding a salt generates a new
-ProgramId from the same public/private key and selects that account:
-
-```bash
-wallet accounts --wallet wallet.dat
-wallet account-add --wallet wallet.dat
-wallet account-use --salt HEX32 --wallet wallet.dat
-```
-
-Account salts are 16 bytes (32 hexadecimal characters). Use
-`account-add --salt HEX32` for a chosen salt. XPQ sends search all recorded accounts and choose one
-with enough available coin for the amount, fee and burn. Authorization proofs carry the same 16-byte salt; 32-byte account salts are
-not accepted. To recover a nondefault wallet account, use
-`wallet restore ... --salt HEX32`. Preserve the salt list with the wallet
-backup; mnemonic recovery alone cannot reconstruct random salts. See
-[wallet account migration](wallet_migration.md) for moving XPQ between accounts.
+The signature-policy v4 derives one ProgramId from each mnemonic and signature
+scheme. Balance queries and XPQ sends use that wallet's single ProgramId.
+For an independent account, create a separate wallet with a new mnemonic.
+The `accounts`, `account-add` and `account-use` commands are removed, and `--salt`
+is rejected. Authorization proofs contain only the public key and signature.
+See [wallet recovery](wallet_migration.md) before opening an older wallet.
 Custom program IDs continue to bind deployer ProgramId, deploy nonce and code hash.
-See [salted ownership and CLI](docs/OWNERSHIP.md).
+See [ownership and CLI](docs/OWNERSHIP.md).
 See [consensus overview](consensus.md) for active block validation, WBDA,
 emission, and fork-choice rules.
 
 ### Protocol and storage compatibility
 
-The current protocol uses **chain-spec version 7**, **shielded transaction
-version 1**, and **database schema 1**. This reset includes 16-byte account salts,
-32-byte share identifiers, per-asset shielded pools, and a pinned Halo2 circuit.
-Use a new data directory: earlier chain identities are rejected without rewriting
-stored metadata. Wallet recovery retains signing material, but old account IDs
-must not be assumed to match the current signature-policy domain.
+The current protocol uses **chain-spec version 13**, **database schema 2**,
+**snapshot format 4** and **wallet file version 3**. Signature accounts use the
+salt-free v4 identity domain. Earlier account IDs and transaction/proof encodings
+are incompatible, including formerly zero-salt accounts. Use a new node data
+directory: earlier chain identities are rejected without rewriting stored
+metadata. There is no automatic wallet or database migration. Preserve legacy
+wallets and databases; restoring a mnemonic to a new wallet path derives the new
+ID and does not move old funds or grant access to old IDs.
 
-Coin and asset share identifiers use full SHA3-256 hashes (64 hexadecimal
-characters). A canonical coin UTXO occupies 73 bytes for state-growth burn.
-Native XPQ and program assets support Shield, private transfer, and Unshield.
-Asset transfers pay miner fees and protocol burn using a separate shielded XPQ
-proof. See [shielded operations](docs/SHIELDED.md) for CLI usage, privacy boundaries,
-verification commands, and reset requirements.
+Chain-spec 10 replaces Argon2id PoW with RandomX and adds the historical key
+anchor to block headers. The additional 32 header bytes count toward block
+weight and archival burn at the unchanged per-byte rate. Genesis hashes change
+on every network. This is an incompatible protocol revision, not an activation
+on an existing Argon2id chain.
+Keep the previous data directory and start this revision in a separate fresh
+directory; the node does not reset old data automatically. See the
+[RandomX migration notes](docs/RANDOMX.md#protocol-and-storage-compatibility).
+
+Coin and asset share identifiers use separate global `u64` sequences (8-byte
+little-endian encoding, decimal CLI/RPC strings). The asset sequence covers all
+asset contracts and owners. A canonical coin UTXO occupies 49 bytes for state-growth
+burn. Signed input anchors bind IDs to their chain history; dependent transactions
+require confirmed outputs. Chain-spec 13 and database schema 2 require fresh
+storage. See [sequential share IDs](docs/PROGRAM_CALL.md#sequential-share-identifiers).
+Native XPQ and program assets use transparent balances and transfers.
 
 Check the complete workspace:
 
@@ -987,7 +912,7 @@ cargo test --workspace
 Build optimized binaries:
 
 ```bash
-cargo build --release -p node -p wallet
+cargo build --release -p node
 ```
 
 Check formatting:

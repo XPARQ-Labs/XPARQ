@@ -17,9 +17,6 @@ cargo bench -p extension --bench block_validation --locked --offline -- --signat
 # Real redb + valid chain: state roots, replay, core snapshot restore, Linux RSS
 cargo bench -p node --bench ledger_sync --locked --offline -- --samples 3 --blocks 128 --state-utxos 50000
 
-# Real shielded proof and exact encoded operation size; timed region is FOTE aggregation
-cargo bench -p kernel --bench fote_shielded --locked --offline -- --samples 5
-
 # Optional historical backend comparison; enables no SHA2 consensus account
 cargo bench -p crypto --bench slh_compare --features slh-sha2-benchmark --locked --offline
 ```
@@ -28,13 +25,6 @@ The configurable targets accept `-- --quick` (one measured sample),
 `-- --samples N` (default 5), and `-- --verify-rounds N` (default 100, relevant
 to signatures only). A warmup is always excluded. Positive integer bounds are
 checked. `--quick` is a functional smoke run, not a reliable performance result.
-`fote_shielded` generates real Halo2 XPQ proofs during setup, serializes
-the complete signed ProgramCall, and derives the relay fee and protocol burn
-from the measured bytes and canonical state growth. It times only FOTE
-aggregation and caps the operation count to fit the block byte limit; it does
-not time proof generation, block validation, or proof verification. The same
-signed operation is repeated to isolate fee aggregation, so multi-operation
-cases are scan microbenchmarks rather than valid block fixtures.
 The historical SHA2 comparison retains five trials and 100 verify rounds.
 `ledger_sync` defaults to 128 additional blocks and 50,000 target live UTXOs;
 `--quick` uses eight additional blocks and 1,000 UTXOs. Construction/mining is

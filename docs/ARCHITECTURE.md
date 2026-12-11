@@ -43,6 +43,14 @@ Each module keeps its policy constants beside its calculations. Existing exports
 through `kernel::consensus` remain available. Tests cover utilization thresholds,
 epoch history access, subsidy boundaries, exact encoding sizes and overflow.
 
+`kernel/src/consensus/pow.rs` owns RandomX input framing, historical key anchors
+and hash-to-target verification. `crypto/src/randomx.rs` owns the native backend
+contexts. Canonical block admission and both header-sync paths validate the
+anchor before expensive PoW work. Mining always shares a full initialized dataset
+across worker VMs and fails if dataset allocation or initialization fails.
+Verification, header synchronization and replay automatically use reusable light
+contexts. See [RandomX](RANDOMX.md) for the exact epoch schedule and memory costs.
+
 ## Canonical ledger modules
 
 `kernel/src/ledger/canonical.rs` defines `Ledger`, its common accessors and historical
@@ -109,7 +117,10 @@ with its coin journal. These boundaries and operation order remain unchanged.
 Coin outputs and asset shares share ledger source ownership. `UtxoSet` still
 contains native coin outputs, and asset state remains serialized under
 `LedgerState.extensions.assets`. Their canonical field order and encodings are
-unchanged. Asset metadata and monetary value types remain in `monetary::asset`.
+defined by kernel. Asset metadata and monetary value types remain in
+`monetary::asset`. Each asset's immutable `decimals` byte is committed to its ID,
+defaults to `0`, and may be chosen from `0..19` at creation. Stored shares and
+supply counters use integer `u64` base units; precision controls display only.
 Asset state callers import `ledger::utxo::{AssetState, AssetJournal}` directly.
 The old `monetary::asset_state` and `program::system::asset_program::state`
 compatibility modules have been removed.
@@ -128,8 +139,9 @@ scalar VM and shared bytecode contracts:
 | `interpreter.rs` | Deterministic scalar v1-v3 execution without mutable ledger access |
 | `tests.rs` | Bytecode compatibility, fuel, deterministic execution and state rollback |
 
-The existing `program::vm` paths remain available. Version routing, serialized
-request fields and fuel costs are unchanged. Application v4 execution continues
+The existing `program::vm` paths remain available. Version routing and fuel costs
+are unchanged. Registration requests include the permanent asset precision;
+see the field encoding in [XPVM](XPVM.md). Application v4 execution continues
 to require the authenticated kernel context supplied by `vm_app`.
 
 `kernel/src/program/vm_app.rs` retains the XPVM v4 limits, `AppliedVm` receipt
@@ -216,7 +228,7 @@ in chain-spec version 4. See [v4](XPVM.md#application-bytecode-v4).
 ## Program ownership
 
 The ledger has one ownership variant: `Owner::Program(ProgramId)`. A wallet is
-an implicit instance of the system signature policy; its policy, signature scheme, public key and salt determine
+an implicit instance of the system signature policy; its v4 policy domain, signature scheme and public key determine
 its instance ID without deployment or stored account metadata. Deployed instances
 use their bytecode policy and cannot spend through the implicit signature path.
 See [ownership](OWNERSHIP.md) for resolution, authorization and compatibility.
@@ -224,21 +236,29 @@ See [ownership](OWNERSHIP.md) for resolution, authorization and compatibility.
 ## Identity and protocol compatibility
 
 ProgramId is the shared identity of signature-policy accounts and deployed
-programs, not only a replacement display address. Coin and asset Share IDs are
-separate 32-byte domain-separated SHA3-256 identifiers. `SystemProgramId(0)` is
+programs, not only a replacement display address. Coin and asset Share IDs use
+separate global `u64` sequences, encoded in 8 bytes and displayed as decimal
+strings. The asset sequence covers all asset contracts and owners.
+Signed canonical block anchors bind explicit inputs to their chain history.
+`SystemProgramId(0)` is
 the unified monetary dispatcher route, not an ownership ProgramId; monetary
-opcode 1 selects transfer. Account IDs bind policy/scheme/key/salt; deployed IDs
+opcode 1 selects transfer. Account IDs bind policy/scheme/key; deployed IDs
 bind deployer/nonce/code hash. An asset contract ID identifies the asset record.
 
-The current chain-spec is 7, database schema is 1, snapshot format is 3 and
-wallet file format is 2. Chain-spec 7 enables shielded v1 and pins the circuit
-identity. Databases from earlier chain identities require a reset and are rejected
-without metadata migration. See [Shielded](SHIELDED.md).
+The current chain-spec version is 13, database schema is 2, snapshot format is 4
+and wallet file format is 3. Signature accounts and authorization proofs carry
+no account salt. Databases from earlier chain identities require fresh storage
+and are rejected without metadata migration. Chain-spec 10 replaces Argon2id
+with RandomX, adds a 32-byte PoW key-anchor field to headers and changes genesis
+hashes. The extra header bytes are included in block weight and archival burn
+at the unchanged rate. It has no live activation height on the earlier chain.
+Older wallet files are rejected;
+restore signing material to a new wallet path. Old IDs and transaction/proof
+encodings are incompatible, and recovery does not transfer old balances.
 
 Application extensibility is bounded by the existing XPVM instructions and hosts.
 The VM hashes bytes with XPARQ Raw-domain SHA3-256, while root transaction
-signature authorization supports ML-DSA44/65/87 and Pure SLH-DSA SHAKE128s/192s/256s. The native monetary route also verifies shielded Halo2 proofs; arbitrary
-application-defined signature or ZK verifiers are not currently supplied. Other source languages need a compiler
+signature authorization supports ML-DSA44/65/87 and Pure SLH-DSA SHAKE128s/192s/256s. Arbitrary application-defined signature or ZK verifiers are not currently supplied. Other source languages need a compiler
 that targets supported XPVM bytecode; arbitrary native, WASM, EVM or Cairo
 binaries are not accepted. Adding native primitives or changing consensus
 semantics requires updating nodes; deploying new supported bytecode does not.

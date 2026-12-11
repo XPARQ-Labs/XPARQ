@@ -9,7 +9,7 @@ use kernel::{
         calculate_work_with_memory, expected_emission_for_height, expected_next_difficulty,
         new_pow_memory,
     },
-    crypto::{PoWMemory, ProgramId, StateRoot, canonical_bytes},
+    crypto::{Hash, PoWMemory, ProgramId, StateRoot, canonical_bytes},
     genesis::{genesis_block, genesis_ledger},
     ledger::{Ledger, LedgerError},
     monetary::coin::Zeno,
@@ -29,9 +29,7 @@ fn candidate(ledger: &Ledger) -> Block {
         vec![],
     )
     .unwrap();
-    let (root, weight) = ledger.preview_block_commitments(&block).unwrap();
-    block.set_state_root(root);
-    block.set_block_weight(weight);
+    ledger.prepare_block_commitments(&mut block).unwrap();
     block
 }
 
@@ -43,7 +41,7 @@ fn find_nonce(block: &mut Block, memory: &mut PoWMemory, valid: bool) {
 }
 
 #[test]
-fn reused_pow_buffer_matches_fresh_work_after_other_headers() {
+fn reused_pow_context_matches_thread_local_work_after_other_headers() {
     let first = genesis_block().unwrap().header;
     let mut second = first.clone();
     second.nonce.0 += 1;
@@ -61,10 +59,6 @@ fn reused_pow_buffer_matches_fresh_work_after_other_headers() {
         calculate_work_with_memory(&first, &mut memory).unwrap(),
         first_hash
     );
-    assert!(matches!(
-        calculate_work_with_memory(&first, &mut PoWMemory::new(8)),
-        Err(ConsensusError::InvalidPoWParameters)
-    ));
 }
 
 #[test]
@@ -122,8 +116,12 @@ fn reusable_admission_matches_normal_admission_and_keeps_failures_atomic() {
         Err(LedgerError::InvalidStateRoot)
     ));
     assert_eq!(canonical_bytes(&reused).unwrap(), before);
-    let block = candidate(&reused);
-    assert!(apply_block_with_pow_memory(&mut reused, block, &mut PoWMemory::new(8)).is_err());
+    let mut block = candidate(&reused);
+    block.header.pow_key = Hash([7; 32]);
+    assert!(matches!(
+        apply_block_with_pow_memory(&mut reused, block, &mut memory),
+        Err(LedgerError::Consensus(ConsensusError::UnexpectedPoWKey))
+    ));
     assert_eq!(canonical_bytes(&reused).unwrap(), before);
     let mut empty = Ledger::new();
     assert!(
@@ -211,7 +209,7 @@ fn benchmark_chain_commit_and_pow_allocation() {
     let mut fresh = Vec::new();
     for nonce in 0..rounds {
         header.nonce = Nonce(nonce);
-        fresh.push(calculate_work(&header).unwrap());
+        fresh.push(calculate_work_with_memory(&header, &mut new_pow_memory()).unwrap());
     }
     let allocated = start.elapsed();
     let start = Instant::now();
@@ -224,7 +222,7 @@ fn benchmark_chain_commit_and_pow_allocation() {
     }
     let reused = start.elapsed();
     println!(
-        "pow_rounds={rounds} fresh_buffer_ms={:.3} reused_buffer_ms={:.3}",
+        "pow_rounds={rounds} fresh_context_ms={:.3} reused_context_ms={:.3}",
         allocated.as_secs_f64() * 1000.0,
         reused.as_secs_f64() * 1000.0
     );

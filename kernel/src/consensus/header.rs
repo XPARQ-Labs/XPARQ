@@ -8,8 +8,9 @@ use crate::{
     blockchain::{Header, MAX_BLOCK_SIZE},
     common::Height,
     consensus::{
-        ForkChoiceError, WBDA_WINDOW, Work, block_work, expected_difficulty_for_height,
-        new_pow_memory, verify_pow_with_memory,
+        ConsensusError, ForkChoiceError, WBDA_WINDOW, Work, block_work,
+        expected_difficulty_for_height, expected_pow_key, new_pow_memory, validate_pow_key,
+        verify_pow_with_memory,
     },
 };
 
@@ -101,6 +102,7 @@ pub fn verify_header_chain(
             return Err(HeaderChainError::InvalidCommonAncestor);
         }
 
+        validate_header_pow_key(current, &recent)?;
         let expected = expected_header_difficulty(previous, &recent)?;
 
         if current.header.target_bits != expected {
@@ -145,6 +147,25 @@ fn validate_header_weight(header: &Header) -> Result<(), HeaderChainError> {
     }
 
     Ok(())
+}
+
+fn validate_header_pow_key(
+    current: &HeaderAtHeight,
+    recent: &[HeaderAtHeight],
+) -> Result<(), HeaderChainError> {
+    let expected = expected_pow_key(current.height.0, |height| {
+        recent
+            .iter()
+            .find(|candidate| candidate.height.0 == height)
+            .ok_or(ConsensusError::InvalidPreviousHash)?
+            .header
+            .hash()
+            .map_err(|_| ConsensusError::Serialization)
+    })
+    .and_then(|expected| validate_pow_key(&current.header, expected));
+    expected.map_err(|error| {
+        HeaderChainError::InvalidHeaderChain(ForkChoiceError::InvalidProofOfWork(error))
+    })
 }
 
 fn expected_header_difficulty(
@@ -257,6 +278,7 @@ fn verify_header_chain_extension_inner(
             return Err(HeaderChainError::InvalidCommonAncestor);
         }
 
+        validate_header_pow_key(chain_header, &recent)?;
         let expected_difficulty = expected_difficulty_for_height(
             chain_header.height.0,
             previous.target_bits,

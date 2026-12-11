@@ -46,6 +46,9 @@ impl CoinCharges {
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize)]
 pub struct CoinTransition {
     pub signer: ProgramId,
+    /// Canonical ancestor whose post-state already allocated every explicit input.
+    /// Included in the signed semantics to bind sequence IDs to their chain branch.
+    pub anchor: crypto::BlockHash,
     pub inputs: Vec<CoinShare>,
     pub outputs: Vec<CoinOutput>,
     pub charges: CoinCharges,
@@ -55,6 +58,7 @@ impl BorshDeserialize for CoinTransition {
     fn deserialize_reader<R: Read>(reader: &mut R) -> std::io::Result<Self> {
         Ok(Self {
             signer: ProgramId::deserialize_reader(reader)?,
+            anchor: crypto::BlockHash::deserialize_reader(reader)?,
             inputs: deserialize_bounded_vec(reader, MAX_PROGRAM_ITEMS)?,
             outputs: deserialize_bounded_vec(reader, MAX_PROGRAM_ITEMS)?,
             charges: CoinCharges::deserialize_reader(reader)?,
@@ -79,6 +83,7 @@ impl CoinTransition {
     ) -> Result<Self, IntentError> {
         let intent = Self {
             signer,
+            anchor: crypto::BlockHash::ZERO,
             inputs,
             outputs,
             charges,
@@ -93,41 +98,21 @@ impl CoinTransition {
         Ok(self)
     }
 
-    /// Transparent outputs and miner fee funded by a verified shielded proof.
-    /// This payment is valid only inside a shielded monetary invocation.
-    pub fn shielded_payment(
-        signer: ProgramId,
-        outputs: Vec<CoinOutput>,
-        charges: CoinCharges,
-    ) -> Result<Self, IntentError> {
-        let payment = Self {
-            signer,
-            inputs: Vec::new(),
-            outputs,
-            charges,
-        };
-        payment.validate_with_shielded_funding()?;
-        Ok(payment)
+    pub fn with_anchor(mut self, anchor: crypto::BlockHash) -> Self {
+        self.anchor = anchor;
+        self
     }
 
     pub fn validate(&self) -> Result<(), IntentError> {
-        self.validate_payment(false)
-    }
-
-    pub(crate) fn validate_with_shielded_funding(&self) -> Result<(), IntentError> {
-        self.validate_payment(true)
-    }
-
-    fn validate_payment(&self, shielded_funding: bool) -> Result<(), IntentError> {
         let inputs = &self.inputs;
         let outputs = &self.outputs;
         if inputs.len() > MAX_PROGRAM_ITEMS || outputs.len() > MAX_PROGRAM_ITEMS {
             return Err(IntentError::TooManyItems);
         }
-        if inputs.is_empty() && !shielded_funding {
+        if inputs.is_empty() {
             return Err(IntentError::EmptyInputs);
         }
-        if outputs.is_empty() && self.charges.miner_fee.is_zero() && !shielded_funding {
+        if outputs.is_empty() && self.charges.miner_fee.is_zero() {
             return Err(IntentError::EmptyOutputs);
         }
         let mut unique = BTreeSet::new();
@@ -169,7 +154,6 @@ impl CoinTransition {
 mod conservation_tests {
     use super::*;
     use crate::monetary::coin::{CoinOutput, CoinShare, Zeno};
-    use crypto::HASH_SIZE;
 
     fn program_id(byte: u8) -> ProgramId {
         ProgramId([byte; crypto::PROGRAM_ID_SIZE])
@@ -177,7 +161,7 @@ mod conservation_tests {
 
     #[test]
     fn duplicate_coin_inputs_are_rejected_structurally() {
-        let input = CoinShare::from_bytes([0x11; HASH_SIZE]);
+        let input = CoinShare::from_sequence(0x11);
 
         let result = CoinTransition::coin(
             program_id(1),
@@ -190,7 +174,7 @@ mod conservation_tests {
 
     #[test]
     fn zero_value_coin_output_is_rejected_structurally() {
-        let input = CoinShare::from_bytes([0x44; HASH_SIZE]);
+        let input = CoinShare::from_sequence(0x44);
 
         let result = CoinTransition::coin(
             program_id(1),
@@ -199,18 +183,5 @@ mod conservation_tests {
         );
 
         assert!(matches!(result, Err(IntentError::ZeroAmount)));
-    }
-
-    #[test]
-    fn shielded_payment_allows_empty_transparent_inputs_but_regular_payment_does_not() {
-        let payment = CoinTransition::shielded_payment(
-            program_id(1),
-            Vec::new(),
-            CoinCharges::new(Zeno::ONE),
-        )
-        .unwrap();
-        assert!(payment.inputs.is_empty());
-        assert!(payment.validate().is_err());
-        assert!(payment.validate_with_shielded_funding().is_ok());
     }
 }

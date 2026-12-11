@@ -7,7 +7,7 @@ It does not hold deposits or pay rewards.
 
 ## Run on devnet
 
-Build node and wallet for the same network and start a node with mining enabled
+Build the node for the target network and start a node with mining enabled
 or a connected miner. The wallet must have spendable XPQ on that network.
 Run these commands from the repository root:
 
@@ -30,22 +30,22 @@ Wait for this transaction to be included in a block. Call again to increment
 from one to two. Deployment and every call pay protocol burn and miner fees;
 submission alone does not confirm a state change. The wallet prints a transaction
 hash, not the VM return value. There is currently no dedicated RPC/CLI query for
-the counter's numeric state; `wallet history` can show confirmed wallet activity.
+the counter's numeric state; `node history` can show confirmed wallet activity.
 Reorganizations may undo increments through the kernel's rollback journal.
 
 ## Use without cloning the repository
 
-Download or copy `counter.xpvm` and a compatible wallet binary, then run:
+Download or copy `counter.xpvm` and a node binary, then run:
 
 ```bash
-wallet program-deploy --code counter.xpvm --nonce 1 --wallet /path/to/wallet.json --rpc 127.0.0.1:26666
+node program-deploy --code counter.xpvm --nonce 1 --wallet /path/to/wallet.json --rpc 127.0.0.1:26666
 # Wait for deployment confirmation and replace PROGRAM_ID with the printed ID.
-wallet program-call --program-id PROGRAM_ID --wallet /path/to/wallet.json --rpc 127.0.0.1:26666
+node program-call --program-id PROGRAM_ID --wallet /path/to/wallet.json --rpc 127.0.0.1:26666
 ```
 
 The binary, wallet Program ID, and RPC must use the same network. For mainnet,
-the default local RPC port is 6666. Set `WALLET_BIN` when using the scripts with
-a wallet binary outside `target/release/wallet`.
+the default local RPC port is 6666. Set `NODE_BIN` when using the scripts with
+a node binary outside `target/release/node`.
 
 To print signed bytes instead of submitting:
 
@@ -86,11 +86,11 @@ The wallet integration test deploys this file, calls it twice, mines the
 transactions, and verifies confirmed activity and persistence after restart:
 
 ```bash
-cargo build -p node -p wallet --bins
-cargo test -p wallet --test program_e2e counter_deploy_and_call_cli_survive_restart -- --ignored
+cargo build -p node
+cargo test -p node --test wallet_cli_e2e counter_deploy_and_call_cli_survive_restart -- --ignored
 ```
 
 Verification passed: 48 node unit tests, seven wallet unit tests, the kernel
-counter regression, and the explicit node/wallet counter lifecycle test
+counter regression, and the explicit node CLI counter lifecycle test
 (57.65 seconds). Clippy passed with existing warnings. See the
 [verification results](../../docs/audit/counter-verification.txt).

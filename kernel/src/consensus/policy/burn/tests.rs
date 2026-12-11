@@ -28,7 +28,7 @@ fn archival_and_utxo_weights_match_actual_borsh_encoding() {
         block_bytes(&block).unwrap().len() as u64,
         EMPTY_BLOCK_ARCHIVAL_BYTES
     );
-    assert_eq!(EMPTY_BLOCK_ARCHIVAL_BYTES, 165);
+    assert_eq!(EMPTY_BLOCK_ARCHIVAL_BYTES, 213);
     for owner in [
         Owner::Program(ProgramId::ZERO),
         Owner::Program(ProgramId::from_bytes([0; HASH_SIZE])),
@@ -45,7 +45,7 @@ fn archival_and_utxo_weights_match_actual_borsh_encoding() {
             COIN_UTXO_STATE_WEIGHT
         );
     }
-    assert_eq!(COIN_UTXO_STATE_WEIGHT, 73);
+    assert_eq!(COIN_UTXO_STATE_WEIGHT, 49);
     assert_eq!(
         MINER_PROTOCOL_BURN.as_zeno(),
         (EMPTY_BLOCK_ARCHIVAL_BYTES + COIN_UTXO_STATE_WEIGHT) * STATE_BURN_RATE_ZENO_PER_BYTE

@@ -130,7 +130,7 @@ impl AssetState {
             for (id, _) in ids.iter_from(
                 &after
                     .filter(|cursor| cursor.0 == *asset)
-                    .map_or(Share::from_bytes([0; HASH_SIZE]), |cursor| cursor.1),
+                    .map_or(Share::new(0), |cursor| cursor.1),
             ) {
                 if after.is_some_and(|cursor| *asset == cursor.0 && *id <= cursor.1) {
                     continue;
@@ -169,7 +169,7 @@ impl AssetState {
         else {
             return (Vec::new(), None);
         };
-        let first_share = after.unwrap_or_else(|| Share::from_bytes([0; HASH_SIZE]));
+        let first_share = after.unwrap_or_else(|| Share::new(0));
         let mut page = Vec::with_capacity(limit.saturating_add(1));
         for (id, _) in ids.iter_from(&first_share) {
             if after.is_some_and(|cursor| *id <= cursor) {
@@ -301,29 +301,37 @@ impl AssetState {
         Ok(total)
     }
 
+    /// The next unallocated ID, shared by every asset contract and owner.
+    pub const fn next_share_id(&self) -> u64 {
+        self.next_share_id
+    }
+
+    pub(crate) fn valid_share_sequence(&self) -> bool {
+        self.next_share_id != 0
+            && !self.shares.contains_key(&Share::new(0))
+            && self
+                .shares
+                .iter_from(&Share::new(self.next_share_id))
+                .next()
+                .is_none()
+    }
+
     pub(super) fn insert_share(
         &mut self,
-
         asset: AssetContract,
-
-        commitment: [u8; HASH_SIZE],
-
-        index: usize,
-
         amount: Unit,
-
         owner: Owner,
     ) -> Result<(), AssetError> {
-        let index = u32::try_from(index).map_err(|_| AssetError::InvalidProgram)?;
-
-        let id = Share::derive(asset, commitment, index);
-
-        if self.shares.contains_key(&id) {
+        let next = self
+            .next_share_id
+            .checked_add(1)
+            .ok_or(AssetError::ShareIdOverflow)?;
+        let id = Share::from_sequence(self.next_share_id);
+        if id.sequence() == 0 || self.shares.contains_key(&id) {
             return Err(AssetError::ShareAlreadyExists);
         }
-
         self.put_share(id, AssetShare::new(asset, amount, owner));
-
+        self.next_share_id = next;
         Ok(())
     }
 }

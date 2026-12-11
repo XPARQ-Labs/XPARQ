@@ -8,12 +8,42 @@ use crate::common::Height;
 
 use super::{Block, ChainError, Header};
 
-#[derive(BorshSerialize, BorshDeserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[derive(BorshSerialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Chain {
     headers: BTreeMap<Height, Header>,
     blocks: BTreeMap<Height, Block>,
     tip_height: Option<Height>,
     tip_hash: Option<BlockHash>,
+    #[borsh(skip)]
+    hash_heights: BTreeMap<BlockHash, Height>,
+}
+
+impl BorshDeserialize for Chain {
+    fn deserialize_reader<R: std::io::Read>(reader: &mut R) -> std::io::Result<Self> {
+        let headers = BTreeMap::<Height, Header>::deserialize_reader(reader)?;
+        let blocks = BTreeMap::deserialize_reader(reader)?;
+        let tip_height = Option::<Height>::deserialize_reader(reader)?;
+        let tip_hash = Option::<BlockHash>::deserialize_reader(reader)?;
+        let mut hash_heights = BTreeMap::new();
+        for (height, header) in &headers {
+            let hash = header.hash().map_err(|error| {
+                std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string())
+            })?;
+            if hash_heights.insert(hash, *height).is_some() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "duplicate header hash",
+                ));
+            }
+        }
+        Ok(Self {
+            headers,
+            blocks,
+            tip_height,
+            tip_hash,
+            hash_heights,
+        })
+    }
 }
 
 impl Chain {
@@ -29,6 +59,7 @@ impl Chain {
         let hash = block.hash()?;
 
         self.headers.insert(height, block.header.clone());
+        self.hash_heights.insert(hash, height);
         self.blocks.insert(height, block);
         self.tip_height = Some(height);
         self.tip_hash = Some(hash);
@@ -46,6 +77,10 @@ impl Chain {
 
     pub fn header(&self, height: &Height) -> Option<&Header> {
         self.headers.get(height)
+    }
+
+    pub fn header_by_hash(&self, hash: &BlockHash) -> Option<&Header> {
+        self.headers.get(self.hash_heights.get(hash)?)
     }
 
     pub fn chain_headers(&self) -> Vec<(Height, Header)> {
@@ -145,6 +180,7 @@ impl Chain {
         let height = self.tip_height.ok_or(ChainError::InvalidHeight)?;
         let block = self.blocks.remove(&height).ok_or(ChainError::MissingBody)?;
         self.headers.remove(&height);
+        self.hash_heights.remove(&expected_hash);
 
         let previous_height = height.0.checked_sub(1).map(Height);
         self.tip_height = previous_height;

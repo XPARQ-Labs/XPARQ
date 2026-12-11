@@ -1,6 +1,5 @@
 use super::cli::format_asset_amount;
 use super::*;
-use extension::asset_program::asset::ASSET_DECIMALS;
 
 pub(super) fn print_balance(args: &[String]) -> Result<(), String> {
     let path = option(args, "--wallet").unwrap_or(DEFAULT_WALLET_PATH);
@@ -8,22 +7,12 @@ pub(super) fn print_balance(args: &[String]) -> Result<(), String> {
     let bytes =
         Zeroizing::new(fs::read(path).map_err(|error| format!("failed to read {path}: {error}"))?);
     let wallet = account_wallet_from_file_bytes(&bytes)?;
-    println!("Active Program ID: {}", wallet.program_id);
-    println!("Accounts: {}", wallet.account_salts.len());
-    let balances = fetch_wallet_balances(rpc, &wallet)?;
+    println!("Program ID: {}", wallet.program_id);
+    let balance = fetch_wallet_balance(rpc, &wallet);
     drop(wallet);
-    let mut failed = 0;
-    for account in balances {
-        println!();
-        println!("Program ID: {}", account.program_id);
-        println!("Active: {}", if account.active { "yes" } else { "no" });
-        match account.balance {
-            Ok(balance) => print_account_balance(&balance)?,
-            Err(error) => {
-                println!("Balance unavailable: {error}");
-                failed += 1;
-            }
-        }
+    match &balance {
+        Ok(balance) => print_account_balance(balance)?,
+        Err(error) => println!("Balance unavailable: {error}"),
     }
     println!();
     println!("Network totals:");
@@ -35,40 +24,11 @@ pub(super) fn print_balance(args: &[String]) -> Result<(), String> {
         }
         Err(error) => println!("Network totals unavailable: {error}"),
     }
-    if failed > 0 {
-        return Err(format!(
-            "balance unavailable for {failed} wallet account(s)"
-        ));
-    }
-    Ok(())
+    balance.map(|_| ())
 }
 
-struct WalletAccountBalance {
-    program_id: String,
-    active: bool,
-    balance: Result<BalanceResponse, String>,
-}
-
-fn fetch_wallet_balances(
-    rpc: &str,
-    wallet: &AccountWallet,
-) -> Result<Vec<WalletAccountBalance>, String> {
-    wallet
-        .account_salts
-        .iter()
-        .map(|salt| {
-            let program_id =
-                kernel::crypto::program_id_from_public_key_with_salt(&wallet.public_key, salt)
-                    .map_err(|error| error.to_string())?
-                    .to_string();
-            let balance = http_get_json(rpc, &format!("/program/balance/{program_id}"));
-            Ok(WalletAccountBalance {
-                program_id,
-                active: *salt == wallet.account_salt,
-                balance,
-            })
-        })
-        .collect()
+fn fetch_wallet_balance(rpc: &str, wallet: &AccountWallet) -> Result<BalanceResponse, String> {
+    http_get_json(rpc, &format!("/program/balance/{}", wallet.program_id))
 }
 
 fn print_account_balance(balance: &BalanceResponse) -> Result<(), String> {
@@ -97,7 +57,7 @@ fn print_account_balance(balance: &BalanceResponse) -> Result<(), String> {
             "  {} ({}) — {} ({} shares)",
             asset.name,
             asset.asset,
-            format_asset_amount(&owned, ASSET_DECIMALS)?,
+            format_asset_amount(&owned, asset.decimals)?,
             share_count,
         );
     }
@@ -107,22 +67,18 @@ fn print_account_balance(balance: &BalanceResponse) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Read;
+    use std::io::{Read, Write};
 
     #[test]
-    fn balance_checks_all_recorded_accounts_even_after_rpc_failure() {
-        let mnemonic = generate_bip39_mnemonic(12).unwrap();
-        let mut wallet = account_wallet_from_bip39_mnemonic(&mnemonic, Signature::MlDsa44).unwrap();
-        let first = wallet.program_id.to_string();
-        let second = wallet.select_account([1; 16]).unwrap().to_string();
-        let third = wallet.select_account([2; 16]).unwrap().to_string();
-        wallet.select_account([1; 16]).unwrap();
-        let expected = vec![first, second, third];
-        let server_ids = expected.clone();
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap().to_string();
-        let server = std::thread::spawn(move || {
-            for (index, id) in server_ids.iter().enumerate() {
+    fn balance_queries_the_wallets_single_identity_and_propagates_rpc_errors() {
+        let phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+        let wallet = account_wallet_from_bip39_mnemonic(phrase, Signature::MlDsa44).unwrap();
+        let identity = wallet.program_id;
+        for fail in [false, true] {
+            let expected = identity.to_string();
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap().to_string();
+            let server = std::thread::spawn(move || {
                 let (mut stream, _) = listener.accept().unwrap();
                 stream
                     .set_read_timeout(Some(std::time::Duration::from_secs(5)))
@@ -137,9 +93,9 @@ mod tests {
                 assert!(
                     String::from_utf8(request)
                         .unwrap()
-                        .starts_with(&format!("GET /program/balance/{id} HTTP/1.1\r\n"))
+                        .starts_with(&format!("GET /program/balance/{expected} HTTP/1.1\r\n"))
                 );
-                let (status, body) = if index == 1 {
+                let (status, body) = if fail {
                     (
                         "500 Internal Server Error",
                         "{\"error\":\"account unavailable\"}".to_owned(),
@@ -147,8 +103,9 @@ mod tests {
                 } else {
                     (
                         "200 OK",
-                        serde_json::json!({"total":index as u64 * 100_000_000,
-                        "reserved":73,"utxo_count":index,"program_assets":[]})
+                        serde_json::json!({
+                            "total":0,"reserved":73,"utxo_count":2,"program_assets":[]
+                        })
                         .to_string(),
                     )
                 };
@@ -158,33 +115,18 @@ mod tests {
                     body.len()
                 )
                 .unwrap();
+            });
+            let result = fetch_wallet_balance(&address, &wallet);
+            server.join().unwrap();
+            if fail {
+                assert!(result.err().unwrap().contains("account unavailable"));
+            } else {
+                let balance = result.unwrap();
+                assert_eq!(balance.total, 0);
+                assert_eq!(balance.reserved, 73);
+                assert_eq!(balance.utxo_count, 2);
             }
-        });
-        let balances = fetch_wallet_balances(&address, &wallet).unwrap();
-        server.join().unwrap();
-        assert_eq!(balances.len(), 3);
-        assert_eq!(
-            balances
-                .iter()
-                .map(|b| b.program_id.clone())
-                .collect::<Vec<_>>(),
-            expected
-        );
-        assert_eq!(
-            balances.iter().map(|b| b.active).collect::<Vec<_>>(),
-            vec![false, true, false]
-        );
-        assert_eq!(balances[0].balance.as_ref().unwrap().total, 0);
-        assert!(
-            balances[1]
-                .balance
-                .as_ref()
-                .err()
-                .unwrap()
-                .contains("account unavailable")
-        );
-        assert_eq!(balances[2].balance.as_ref().unwrap().total, 200_000_000);
-        assert_eq!(balances[2].balance.as_ref().unwrap().reserved, 73);
-        assert_eq!(wallet.program_id.to_string(), expected[1]);
+            assert_eq!(wallet.program_id, identity);
+        }
     }
 }

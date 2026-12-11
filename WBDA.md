@@ -3,7 +3,9 @@
 ## Status
 
 WBDA is the active XPARQ difficulty-adjustment rule. It adjusts the proof-of-work
-target from recent block weight, rather than elapsed wall-clock time.
+target from recent block weight, rather than elapsed wall-clock time. The
+RandomX migration changes the PoW engine and chain identity; WBDA arithmetic,
+window sizes and utilization thresholds remain unchanged.
 
 ## Parameters
 
@@ -15,7 +17,7 @@ target from recent block weight, rather than elapsed wall-clock time.
 | High-utilization threshold | 120% (1,200,000 ppm) |
 | Harder-target step | 80% of the previous target |
 | Easier-target step | 120% of the previous target |
-| Proof-of-work function | Argon2id |
+| Proof-of-work function | RandomX v1 |
 
 The block header commits to its weight. Mining computes the weight from the
 serialized block, and full block execution recomputes it and requires an exact
@@ -56,7 +58,7 @@ The target is bounded by the XPARQ proof-of-work limit, so the easier adjustment
 cannot make mining easier than that limit. The initial target is also the
 configured PoW limit. Repeated adjustments compound across epochs.
 
-WBDA changes the target checked by Argon2id proof of work. Fork choice remains a
+WBDA changes the target checked by [RandomX proof of work](docs/RANDOMX.md). Fork choice remains a
 separate rule based on cumulative work; block weight is not itself fork-choice
 work.
 

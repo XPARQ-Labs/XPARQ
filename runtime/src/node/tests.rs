@@ -36,7 +36,6 @@ fn embedded_api_documentation_is_valid_and_references_every_rpc_route() {
         "/program/coins/{program_id}",
         "/coin-origin/{share}",
         "/program/quote",
-        "/program/shielded-quote",
         "/program/state/{program_id}/{key}",
         "/program/deploy",
         "/program/deploy/quote",
@@ -107,10 +106,7 @@ fn explorer_address_pagination_rebuilds_after_reorg() {
         )
         .expect("construct branch A block");
 
-        ledger
-            .chain
-            .insert_block(block)
-            .expect("insert branch A block");
+        insert_synthetic_index_block(&database, &mut ledger, block).expect("insert branch A block");
     }
 
     let page_a =
@@ -142,10 +138,7 @@ fn explorer_address_pagination_rebuilds_after_reorg() {
         )
         .expect("construct branch B block");
 
-        ledger
-            .chain
-            .insert_block(block)
-            .expect("insert branch B block");
+        insert_synthetic_index_block(&database, &mut ledger, block).expect("insert branch B block");
     }
 
     // Tip changed, so persistent activity index must rebuild.
@@ -203,10 +196,7 @@ fn explorer_address_pagination_advances_when_emissions_are_hidden() {
         )
         .expect("construct emission block");
 
-        ledger
-            .chain
-            .insert_block(block)
-            .expect("insert emission block");
+        insert_synthetic_index_block(&database, &mut ledger, block).expect("insert emission block");
     }
 
     let first = explorer_program_response(&database, &ledger, &[], miner, false, 2, None)
@@ -260,9 +250,7 @@ fn explorer_activity_reports_net_transfer_for_sender_and_recipient() {
     let miner = ProgramId([5; kernel::crypto::PROGRAM_ID_SIZE]);
     let intent = kernel::program::CoinTransition::coin(
         sender.program_id,
-        vec![kernel::monetary::coin::CoinShare::from_bytes(
-            [6; kernel::monetary::coin::CoinShare::SIZE],
-        )],
+        vec![kernel::monetary::coin::CoinShare::from_sequence(6)],
         vec![
             CoinOutput::new(recipient, Zeno::from_zeno(10)),
             CoinOutput::new(sender.program_id, Zeno::from_zeno(5)),
@@ -282,7 +270,8 @@ fn explorer_activity_reports_net_transfer_for_sender_and_recipient() {
     )
     .unwrap();
 
-    let outgoing = program_transaction_activity(&transaction, sender.program_id, &block)
+    let ledger = Ledger::new();
+    let outgoing = program_transaction_activity(&ledger, &transaction, sender.program_id, &block)
         .unwrap()
         .unwrap();
     assert_eq!(outgoing["direction"], "out");
@@ -291,13 +280,14 @@ fn explorer_activity_reports_net_transfer_for_sender_and_recipient() {
         outgoing["size_bytes"],
         canonical_bytes(&transaction).unwrap().len()
     );
-    let incoming = program_transaction_activity(&transaction, recipient, &block)
+    let incoming = program_transaction_activity(&ledger, &transaction, recipient, &block)
         .unwrap()
         .unwrap();
     assert_eq!(incoming["direction"], "in");
     assert_eq!(incoming["amount"], 10);
     assert!(
         program_transaction_activity(
+            &ledger,
             &transaction,
             ProgramId([9; kernel::crypto::PROGRAM_ID_SIZE]),
             &block,
@@ -314,6 +304,63 @@ fn explorer_activity_reports_net_transfer_for_sender_and_recipient() {
 fn read_test_http_request(parts: &[&[u8]]) -> Result<HttpRequest, String> {
     let bytes = parts.concat();
     read_http_request(&mut std::io::Cursor::new(bytes))
+}
+
+/// Indexing fixtures intentionally bypass execution, ownership, fees and PoW.
+/// Supply the corresponding output-allocation receipts explicitly so index
+/// rebuilding exercises its metadata path without trying to execute fake spends.
+fn insert_synthetic_index_block(
+    database: &Path,
+    ledger: &mut Ledger,
+    mut block: Block,
+) -> Result<(), String> {
+    let parent = ledger
+        .chain
+        .header(&ledger.tip_height().ok_or("fixture needs a parent")?)
+        .ok_or("fixture parent header is missing")?;
+    let mut next = parent.next_coin_id;
+    let mut creations: crate::storage::CoinCreations = Vec::new();
+    for (index, operation) in block.operations().iter().enumerate() {
+        let payment = match operation {
+            kernel::operation::BlockOperation::ProgramCall(tx) => &tx.payment,
+            kernel::operation::BlockOperation::DeployProgram(tx) => &tx.payment,
+        };
+        let count = payment.outputs.len() as u64 + u64::from(!payment.charges.miner_fee.is_zero());
+        let end = next
+            .checked_add(count)
+            .ok_or("fixture allocation overflow")?;
+        creations.push((
+            Some(index),
+            (next..end)
+                .map(kernel::monetary::coin::CoinShare::from_sequence)
+                .collect(),
+        ));
+        next = end;
+    }
+    if block.emission().is_some() {
+        creations.push((
+            None,
+            vec![kernel::monetary::coin::CoinShare::from_sequence(next)],
+        ));
+        next = next
+            .checked_add(1)
+            .ok_or("fixture emission allocation overflow")?;
+    }
+    block.header.next_coin_id = next;
+    block.header.next_asset_share_id = parent.next_asset_share_id;
+    let key = format!(
+        "coin-creations-v2/{}",
+        hex::encode(block.hash().map_err(|error| error.to_string())?.0)
+    );
+    crate::storage::auxiliary_put(
+        database,
+        &key,
+        &canonical_bytes(&creations).map_err(|error| error.to_string())?,
+    )?;
+    ledger
+        .chain
+        .insert_block(block)
+        .map_err(|error| error.to_string())
 }
 
 fn test_database(label: &str) -> PathBuf {
@@ -444,9 +491,7 @@ fn failed_reorg_after_applying_alternative_block_keeps_database_and_cache() {
         vec![],
     )
     .unwrap();
-    let (first_root, first_weight) = alternative.preview_block_commitments(&first).unwrap();
-    first.set_state_root(first_root);
-    first.set_block_weight(first_weight);
+    alternative.prepare_block_commitments(&mut first).unwrap();
     assert!(
         crate::miner::mine_range(
             &mut first,
@@ -684,9 +729,7 @@ fn explorer_tx_index_finds_canonical_transaction() {
 
     let intent = kernel::program::CoinTransition::coin(
         sender.program_id,
-        vec![kernel::monetary::coin::CoinShare::from_bytes(
-            [0x34; kernel::monetary::coin::CoinShare::SIZE],
-        )],
+        vec![kernel::monetary::coin::CoinShare::from_sequence(0x34)],
         vec![CoinOutput::new(recipient, Zeno::from_zeno(10))],
     )
     .unwrap();
@@ -714,10 +757,7 @@ fn explorer_tx_index_finds_canonical_transaction() {
     )
     .expect("construct transaction block");
 
-    ledger
-        .chain
-        .insert_block(block)
-        .expect("insert transaction block");
+    insert_synthetic_index_block(&database, &mut ledger, block).expect("insert transaction block");
 
     let location = transaction_location(&database, &ledger, transaction_hash)
         .expect("transaction index lookup")
@@ -855,10 +895,7 @@ fn explorer_index_extends_after_canonical_append() {
     )
     .expect("construct first block");
 
-    ledger
-        .chain
-        .insert_block(block_one)
-        .expect("insert first block");
+    insert_synthetic_index_block(&database, &mut ledger, block_one).expect("insert first block");
 
     // First lookup builds the Explorer index through height 1.
     let first_location = transaction_location(&database, &ledger, hash_one)
@@ -882,10 +919,7 @@ fn explorer_index_extends_after_canonical_append() {
     )
     .expect("construct second block");
 
-    ledger
-        .chain
-        .insert_block(block_two)
-        .expect("insert second block");
+    insert_synthetic_index_block(&database, &mut ledger, block_two).expect("insert second block");
 
     // This lookup should take the incremental extension path.
     let second_location = transaction_location(&database, &ledger, hash_two)
@@ -959,10 +993,7 @@ fn explorer_index_rebuilds_after_reorg_and_drops_orphan_transaction() {
     )
     .expect("construct branch A block");
 
-    ledger
-        .chain
-        .insert_block(block_a)
-        .expect("insert branch A block");
+    insert_synthetic_index_block(&database, &mut ledger, block_a).expect("insert branch A block");
 
     // Build index against branch A.
     assert!(
@@ -993,10 +1024,7 @@ fn explorer_index_rebuilds_after_reorg_and_drops_orphan_transaction() {
     )
     .expect("construct branch B block");
 
-    ledger
-        .chain
-        .insert_block(block_b)
-        .expect("insert branch B block");
+    insert_synthetic_index_block(&database, &mut ledger, block_b).expect("insert branch B block");
 
     // Tip height is still 1, but tip hash changed.
     // refresh_explorer_index() must rebuild, not extend.
@@ -1068,10 +1096,7 @@ fn explorer_program_index_rebuilds_after_reorg() {
     )
     .expect("construct branch A block");
 
-    ledger
-        .chain
-        .insert_block(block_a)
-        .expect("insert branch A block");
+    insert_synthetic_index_block(&database, &mut ledger, block_a).expect("insert branch A block");
 
     let recipient_a_activities = program_activity_locations(&database, &ledger, recipient_a)
         .expect("branch A recipient activities");
@@ -1108,10 +1133,7 @@ fn explorer_program_index_rebuilds_after_reorg() {
     )
     .expect("construct branch B block");
 
-    ledger
-        .chain
-        .insert_block(block_b)
-        .expect("insert branch B block");
+    insert_synthetic_index_block(&database, &mut ledger, block_b).expect("insert branch B block");
 
     assert!(
         program_activity_locations(&database, &ledger, recipient_a,)
@@ -1231,9 +1253,7 @@ fn explorer_address_pagination_uses_exclusive_cursor() {
         )
         .expect("construct pagination block");
 
-        ledger
-            .chain
-            .insert_block(block)
+        insert_synthetic_index_block(&database, &mut ledger, block)
             .expect("insert pagination block");
     }
 
@@ -1293,6 +1313,32 @@ fn explorer_address_pagination_uses_exclusive_cursor() {
 }
 
 #[test]
+fn rpc_rejects_removed_shielded_quote_route() {
+    let specification: serde_json::Value = serde_json::from_slice(OPENAPI_JSON).unwrap();
+    assert!(
+        specification["paths"]
+            .get("/program/shielded-quote")
+            .is_none()
+    );
+
+    let database = test_database("removed-shielded-quote");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (mut server, _) = listener.accept().unwrap();
+    client
+        .write_all(
+            b"POST /program/shielded-quote HTTP/1.1\r\nContent-Length: 4\r\n\r\n\x00\x01\x02\x03",
+        )
+        .unwrap();
+
+    assert_eq!(
+        handle_rpc_connection(&database, &mut server).unwrap_err(),
+        "unsupported RPC method"
+    );
+    assert!(!database.exists());
+}
+
+#[test]
 fn rpc_request_reader_accepts_fragmented_binary_body() {
     let request = read_test_http_request(&[
         b"POST /transaction HTTP/1.1\r\nContent-Len",
@@ -1325,6 +1371,31 @@ fn rpc_request_reader_rejects_ambiguous_or_oversized_framing() {
     );
     let oversized = read_test_http_request(&[oversized.as_bytes()]).unwrap_err();
     assert!(oversized.contains("exceeds transaction size limit"));
+}
+
+#[test]
+fn rpc_deploy_routes_use_operation_body_limit() {
+    let body_len = MAX_STORED_TRANSACTION_SIZE + 1;
+    for route in ["/program/deploy", "/program/deploy/quote"] {
+        let mut request =
+            format!("POST {route} HTTP/1.1\r\nContent-Length: {body_len}\r\n\r\n").into_bytes();
+        request.resize(request.len() + body_len, 0);
+        let parsed = read_http_request(&mut std::io::Cursor::new(request)).unwrap();
+        assert_eq!(parsed.body.len(), body_len);
+    }
+
+    let too_large = format!(
+        "POST /program/deploy HTTP/1.1\r\nContent-Length: {}\r\n\r\n",
+        kernel::block::MAX_OPERATION_SIZE + 1
+    );
+    let error = read_http_request(&mut std::io::Cursor::new(too_large.into_bytes())).unwrap_err();
+    assert!(error.contains("exceeds operation size limit"));
+
+    let ordinary_request =
+        format!("POST /transaction HTTP/1.1\r\nContent-Length: {body_len}\r\n\r\n");
+    let error =
+        read_http_request(&mut std::io::Cursor::new(ordinary_request.into_bytes())).unwrap_err();
+    assert!(error.contains("exceeds transaction size limit"));
 }
 
 #[test]
@@ -1399,7 +1470,7 @@ fn explorer_index_rebuilds_after_deep_reorg_to_longer_branch() {
     )
     .expect("branch A height 1");
 
-    ledger.chain.insert_block(block_a1).unwrap();
+    insert_synthetic_index_block(&database, &mut ledger, block_a1).unwrap();
 
     let block_a2 = Block::from_protocol_operations(
         Height(2),
@@ -1411,7 +1482,7 @@ fn explorer_index_rebuilds_after_deep_reorg_to_longer_branch() {
     )
     .expect("branch A height 2");
 
-    ledger.chain.insert_block(block_a2).unwrap();
+    insert_synthetic_index_block(&database, &mut ledger, block_a2).unwrap();
 
     // Build index at branch A height 2.
     assert!(
@@ -1441,7 +1512,7 @@ fn explorer_index_rebuilds_after_deep_reorg_to_longer_branch() {
     )
     .expect("branch B height 1");
 
-    ledger.chain.insert_block(block_b1).unwrap();
+    insert_synthetic_index_block(&database, &mut ledger, block_b1).unwrap();
 
     for height in [2_u64, 3] {
         let block = Block::from_protocol_operations(
@@ -1454,7 +1525,7 @@ fn explorer_index_rebuilds_after_deep_reorg_to_longer_branch() {
         )
         .expect("branch B block");
 
-        ledger.chain.insert_block(block).unwrap();
+        insert_synthetic_index_block(&database, &mut ledger, block).unwrap();
     }
 
     // New tip is higher than indexed tip, but old height-2 hash
@@ -1500,12 +1571,9 @@ fn block_index_extends_and_rebuilds_after_reorg() {
     )
     .expect("branch A block 1");
 
-    let hash_a1 = block_a1.hash().expect("branch A hash 1").0;
-
-    ledger
-        .chain
-        .insert_block(block_a1)
+    insert_synthetic_index_block(&database, &mut ledger, block_a1)
         .expect("insert branch A block 1");
+    let hash_a1 = ledger.tip_hash().unwrap().0;
 
     // Initial build.
     assert_eq!(
@@ -1523,12 +1591,9 @@ fn block_index_extends_and_rebuilds_after_reorg() {
     )
     .expect("branch A block 2");
 
-    let hash_a2 = block_a2.hash().expect("branch A hash 2").0;
-
-    ledger
-        .chain
-        .insert_block(block_a2)
+    insert_synthetic_index_block(&database, &mut ledger, block_a2)
         .expect("insert branch A block 2");
+    let hash_a2 = ledger.tip_hash().unwrap().0;
 
     // Incremental extension.
     assert_eq!(
@@ -1552,9 +1617,8 @@ fn block_index_extends_and_rebuilds_after_reorg() {
     )
     .expect("branch B block 1");
 
-    let hash_b1 = block_b1.hash().expect("branch B hash 1").0;
-
-    ledger.chain.insert_block(block_b1).unwrap();
+    insert_synthetic_index_block(&database, &mut ledger, block_b1).unwrap();
+    let hash_b1 = ledger.tip_hash().unwrap().0;
 
     for (height, nonce) in [(2_u64, 12_u64), (3_u64, 13_u64)] {
         let block = Block::from_protocol_operations(
@@ -1567,7 +1631,7 @@ fn block_index_extends_and_rebuilds_after_reorg() {
         )
         .expect("branch B block");
 
-        ledger.chain.insert_block(block).unwrap();
+        insert_synthetic_index_block(&database, &mut ledger, block).unwrap();
     }
 
     // Old canonical hashes must disappear after rebuild.
@@ -1685,6 +1749,7 @@ fn deploy_operation_is_mined_persisted_and_replayed() {
     let chain = kernel::genesis::chain_context().unwrap();
     let height = Height(2);
     let fee = 100_000;
+    let input_anchor = ledger.tip_hash().unwrap();
     let make = |burn: u64| {
         let payment = CoinTransition::coin_with_charges(
             owner,
@@ -1695,12 +1760,12 @@ fn deploy_operation_is_mined_persisted_and_replayed() {
             )],
             CoinCharges::new(Zeno::from_zeno(fee)),
         )
-        .unwrap();
+        .unwrap()
+        .with_anchor(input_anchor);
         let mut signed = AuthorizedDeployProgram {
             deploy: deploy.clone(),
             payment,
             authorization: AccountAuthorization {
-                salt: [0; 16],
                 public_key: seed.public_key(),
                 signature: seed.sign(&[0; kernel::crypto::HASH_SIZE]),
             },
@@ -1758,7 +1823,7 @@ fn deploy_operation_is_mined_persisted_and_replayed() {
     .unwrap()
     .unwrap();
     apply_block(&mut pruned, next_block.clone()).unwrap();
-    persist_block_and_pending(&database, &next_block, &[]).unwrap();
+    persist_block_and_pending(&database, &pruned, &next_block, &[]).unwrap();
     let blocked = test_database("journal-archive-blocked");
     fs::write(&blocked, b"not a database directory").unwrap();
     let root_before = pruned.state_root().unwrap();
@@ -2190,7 +2255,7 @@ fn scratch_recovery_uses_ancestor_snapshot_rechecks_work_and_rejects_invalid_sta
     let stream = bodies.iter().cloned().map(|block| {
         if !moved {
             let _mutation = state_mutation_lock().unwrap().lock().unwrap();
-            persist_block_and_pending(&database, &appended, &[]).unwrap();
+            persist_block_and_pending(&database, &advanced, &appended, &[]).unwrap();
             update_ledger_cache(&database, advanced.clone()).unwrap();
             moved = true;
         }
@@ -2258,7 +2323,7 @@ fn production_pruning_bounds_journals_and_recovers_a_deeper_valid_fork() {
     let mut prefix = canonical.clone();
     for height in 1..=260 {
         let block = extend(&mut canonical, ProgramId::ZERO, &mut memory);
-        persist_block_and_pending(&database, &block, &[]).unwrap();
+        persist_block_and_pending(&database, &canonical, &block, &[]).unwrap();
         let root = canonical.state_root().unwrap();
         super::journal::prune_journals(&database, &mut canonical).unwrap();
         trim_body_cache(&mut canonical).unwrap();
@@ -2603,9 +2668,7 @@ fn program_storage_rpc_bounds_keys_and_reports_missing_entries() {
             operations,
         )
         .unwrap();
-        let (root, weight) = ledger.preview_block_commitments(&block).unwrap();
-        block.set_state_root(root);
-        block.set_block_weight(weight);
+        ledger.prepare_block_commitments(&mut block).unwrap();
         assert!(
             crate::miner::mine_range(
                 &mut block,
@@ -2639,6 +2702,7 @@ fn program_storage_rpc_bounds_keys_and_reports_missing_entries() {
         code: code.into(),
     };
     let chain = kernel::genesis::chain_context().unwrap();
+    let input_anchor = ledger.tip_hash().unwrap();
     let make = |burn| {
         let payment = kernel::program::CoinTransition::coin(
             owner,
@@ -2648,12 +2712,12 @@ fn program_storage_rpc_bounds_keys_and_reports_missing_entries() {
                 Zeno::from_zeno(amount - burn),
             )],
         )
-        .unwrap();
+        .unwrap()
+        .with_anchor(input_anchor);
         let mut signed = kernel::operation::AuthorizedDeployProgram {
             deploy: deploy.clone(),
             payment,
             authorization: kernel::program::AccountAuthorization {
-                salt: [0; 16],
                 public_key: seed.public_key(),
                 signature: seed.sign(&[0; 32]),
             },

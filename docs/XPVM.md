@@ -42,7 +42,7 @@ effect to staged registry state and journals it for rollback.
 submits deployment. The kernel derives ProgramId from owner, nonce and code hash;
 an owner/nonce pair must be unused. A VM call uses SystemProgramId::VM (2), opcode
 0, and exactly the deployed 32-byte ProgramId as payload, with an authenticated
-XPQ payment. Use `wallet program-call --program-id HEX_ID` to sign and submit a VM call.
+XPQ payment. Use `node program-call --program-id HEX_ID` to sign and submit a VM call.
 The wallet selects XPQ inputs and calculates burn and fees automatically.
 See the [persistent counter example](../examples/counter/README.md).
 
@@ -89,7 +89,7 @@ or `program-mint`. Inspect balances using `program-account --program-id HEX_ID`
 or `GET /program/account/HEX_ID`. See the [owner-controlled vault example](../examples/vault/README.md).
 
 CoinOutput's Borsh recipient uses a tagged Program owner,
-coin state-weight accounting, and chain-spec 7/schema 1 compatibility.
+coin state-weight accounting, and chain-spec 13/schema 2 compatibility.
 Old serialized transactions must not be reused with this format. Earlier chain
 identities require a fresh database; see
 [storage compatibility](PROGRAM_CALL.md#storage-and-compatibility). All peers
@@ -108,6 +108,7 @@ transfer. Register must precede mint. Versions 1 and 2 reject issuance opcodes.
 | Field | Encoding |
 | --- | --- |
 | name | u32 byte length + 1–64 printable ASCII bytes, no outer whitespace |
+| decimals | u8 precision, 0–19; creation tools default to 0 |
 | max_supply | positive u64 LE base units |
 | initial_mint | positive u64 LE base units, no greater than max_supply |
 | nonce | u64 LE asset creation nonce |
@@ -117,6 +118,11 @@ The kernel sets both creator and mint authority to `Owner::Program(executing_id)
 Initial supply is owned by that program. With `skip_if_exists = 0`, an existing
 asset rejects the entire call. With `1`, matching registration is skipped, with
 no additional initial issuance. Register still incurs its static instruction fuel.
+
+`decimals` is permanent metadata committed to the asset ID. `0` represents whole
+assets; choosing `2` makes 100 base units equal one asset. All request amounts,
+balances and supply counters remain integer `u64` base units, regardless of
+precision. Minting, transfers and burns preserve this metadata.
 
 `ASSET_MINT` carries Borsh `MintAssetRequest`:
 
@@ -146,7 +152,7 @@ recipients; sale pricing, payment inspection and access rules remain future VM
 capabilities. See the buildable
 [asset issuer example](../examples/asset_issuer/README.md).
 
-These instructions are included in chain-spec 7. All peers must use a matching
+These instructions are included in the current chain-spec 13. All peers must use a matching
 build. Bytecode versions 1–4 remain accepted on the reset chain; databases from
 previous chain identities are rejected.
 
@@ -223,7 +229,8 @@ Owner and a positive u64 asset amount. The list must contain 1–255 outputs; th
 kernel selects the executing program's shares to cover their combined amount and
 returns any remainder as change. The call is atomic. It costs the normal transfer
 fuel, one additional fuel per listed output, and one per selected input. With the
-4 KiB VM data limit, a single encoded request can carry at most 82 outputs.
+4 KiB VM data limit, the 36-byte asset/vector header and each 41-byte output must
+fit within that limit.
 Programs can pass the request through authenticated calldata, for example with
 `data` followed by `asset.transfer.outputs`.
 
@@ -253,7 +260,7 @@ code or credit an internal depositor mapping. Deposits require an explicit call.
 
 Version 4 dynamic transfers select the largest owned shares first, with share ID
 breaking equal-amount ties, and consume at most 256 shares per transfer. This makes
-amounts, input counts and fuel independent of fee-dependent new share hashes.
+amounts, input counts and fuel depend on owned balances and requested amounts.
 Change remains owned by the executing program. Legacy root transfers retain their
 historical share-ID selection. Per-invocation account lookups are derived from
 canonical state and are not serialized or trusted for ownership validation.
@@ -289,8 +296,8 @@ growth burn; shrinking state gives no refund.
 ### Wallet and protocol envelope
 
 ```sh
-wallet program-call --program-id HEX_ID --data HEX_CALLDATA
-wallet program-call --program-id HEX_ID --deposit 1 --data HEX_CALLDATA
+node program-call --program-id HEX_ID --data HEX_CALLDATA
+node program-call --program-id HEX_ID --deposit 1 --data HEX_CALLDATA
 ```
 
 `--data` is raw hex, up to 4,096 decoded bytes. `--deposit` is XPQ denominated and
@@ -305,10 +312,25 @@ all input bytes and payment outputs. `/program/quote` additionally returns
 `vm_return_value` as a decimal string (null for non-VM calls); this is a preview,
 not a committed transaction receipt.
 
-The current protocol uses chain-spec version 7 and database schema 1. Coin and
-asset share IDs are 32 bytes; asset units are `u64`. Bytecode versions 1–4 remain
-supported with program-only ownership. Shielded protocol v1 and its pinned
-circuit require a reset; previous chain identities do not migrate in place.
+The current protocol uses chain-spec version 13 and database schema 2. Coin and
+asset share IDs use separate global `u64` sequences, encoded in 8 bytes and
+displayed as decimal strings; asset units are `u64`. Signed payments bind their
+explicit inputs to a canonical block anchor, so these inputs must already be
+confirmed. Bytecode versions 1–4 remain supported with program-only ownership.
+Protocol identity changes require fresh node storage; previous chain identities
+do not migrate in place.
+
+Asset metadata and registration requests include a `decimals` byte immediately
+after the name. Asset IDs commit to that permanent precision. Older asset
+payloads, issuance bytecode and stored asset records must be rebuilt or explicitly
+migrated for this encoding; precision is not inferred from their amounts.
+
+Signature-policy v4 derives wallet ProgramIds from the scheme and canonical
+public key without a salt. Authorization proofs contain only public key and
+signature. Old account IDs and transaction/proof encodings are incompatible;
+wallet file version 3 and fresh node storage are required. Mnemonic restoration
+to a new wallet path recovers signing keys, not legacy IDs or balances. See
+[wallet recovery](../wallet_migration.md).
 
 Read public application storage with `GET /program/state/HEX_ID/HEX_KEY`.
 The key is 1–128 decoded bytes. The response contains a hex value (null for a

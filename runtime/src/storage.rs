@@ -7,9 +7,9 @@ use std::{
 
 use borsh::{BorshDeserialize, BorshSerialize};
 use kernel::{
-    common::{ChainContext, Height},
+    common::Height,
     monetary::coin::CoinShare,
-    program::{AuthorizedProgramEnvelope, ProgramInvocationId, program_invocation_commitment},
+    program::{AuthorizedProgramEnvelope, ProgramInvocationId},
 };
 use redb::{Database, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition};
 
@@ -17,7 +17,7 @@ const DATABASE_FILE: &str = "xparq.redb";
 
 // Reset-chain schema stores coin-only UTXOs and Program extension state/journals.
 // Tagged CoinOutput recipients require a fresh database; old bytes are incompatible.
-const SCHEMA_VERSION: u32 = 1;
+const SCHEMA_VERSION: u32 = 2;
 
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("metadata");
 const BLOCKS: TableDefinition<u64, &[u8]> = TableDefinition::new("canonical_blocks");
@@ -26,7 +26,7 @@ const SNAPSHOTS: TableDefinition<u64, &[u8]> = TableDefinition::new("ledger_snap
 const SNAPSHOT_CHECKPOINTS: TableDefinition<u64, &[u8]> =
     TableDefinition::new("snapshot_validation_checkpoints");
 // Bump when admission rules change without a chain-spec hash change.
-pub(crate) const SNAPSHOT_VALIDATION_VERSION: u32 = 1;
+pub(crate) const SNAPSHOT_VALIDATION_VERSION: u32 = 2;
 
 #[derive(BorshSerialize, BorshDeserialize)]
 pub(crate) struct SnapshotValidationCheckpoint {
@@ -88,6 +88,8 @@ pub struct StoredProgramActivity {
     pub transaction_index: Option<u64>,
 }
 
+pub type CoinCreations = Vec<(Option<usize>, Vec<CoinShare>)>;
+
 #[derive(Debug, Clone)]
 pub struct StoredCanonicalBlock {
     pub height: u64,
@@ -95,6 +97,7 @@ pub struct StoredCanonicalBlock {
     pub bytes: Vec<u8>,
     pub transactions: Vec<[u8; 32]>,
     pub activities: Vec<StoredProgramActivity>,
+    pub coin_creations: CoinCreations,
 }
 
 #[derive(Debug, Clone)]
@@ -104,6 +107,7 @@ pub struct CanonicalIndexBlock {
     pub bytes: Vec<u8>,
     pub transactions: Vec<[u8; 32]>,
     pub activities: Vec<StoredProgramActivity>,
+    pub coin_creations: CoinCreations,
 }
 
 pub fn read_program_activities_page(
@@ -300,7 +304,7 @@ pub fn canonical_index_tip(directory: &Path) -> Result<Option<(u64, [u8; 32])>, 
         .map_err(|e| format!("read program program_id index version: {e}"))?
         .map(|v| v.value().to_vec());
     if program_version.as_deref() != Some(&[1_u8][..])
-        || origin_version.as_deref() != Some(&[1_u8][..])
+        || origin_version.as_deref() != Some(&[2_u8][..])
     {
         return Ok(None);
     }
@@ -387,7 +391,7 @@ pub fn read_coin_origin(directory: &Path, share: CoinShare) -> Result<Option<Coi
         .open_table(COIN_ORIGIN_INDEX)
         .map_err(|error| format!("open coin origin index: {error}"))?;
     let Some(value) = table
-        .get(share.as_bytes().as_slice())
+        .get(share.into_bytes().as_slice())
         .map_err(|error| format!("read coin origin: {error}"))?
     else {
         return Ok(None);
@@ -402,78 +406,74 @@ fn decode_canonical_block(bytes: &[u8]) -> Result<kernel::blockchain::Block, Str
         .map_err(|error| format!("decode canonical block for coin origins: {error}"))
 }
 
-fn genesis_context(bytes: &[u8]) -> Result<ChainContext, String> {
-    let genesis = decode_canonical_block(bytes)?;
-    if !genesis.is_genesis() {
-        return Err("first canonical block is not genesis".into());
-    }
-    Ok(ChainContext::new(
-        genesis
-            .hash()
-            .map_err(|error| error.to_string())?
-            .into_bytes(),
-    ))
-}
-
 fn block_coin_origins(
     block: &kernel::blockchain::Block,
-    chain: ChainContext,
+    creations: &CoinCreations,
+    previous_next_id: u64,
 ) -> Result<Vec<(CoinShare, CoinOrigin)>, String> {
     let mut origins = Vec::new();
-    let height = block.height();
-    if !block.is_genesis() {
-        let origin = kernel::consensus::emission_origin(block)
-            .map_err(|error| format!("derive emission coin origin: {error}"))?;
-        origins.push((
-            CoinShare::from_emission(&origin.into_bytes()),
-            CoinOrigin {
-                created_at: None,
-                deploy_operation_id: None,
-                created_in: height,
-            },
-        ));
-    }
-    for operation in block.operations() {
-        let (spend, commitment, created_at, deploy_operation_id) = match operation {
-            kernel::operation::BlockOperation::ProgramCall(transaction) => {
-                let commitment = program_invocation_commitment(
-                    transaction.signer,
-                    &transaction.call,
-                    &transaction.payment,
-                    chain,
-                )
-                .map_err(|error| format!("derive program call coin origin: {error}"))?;
-                let id = AuthorizedProgramEnvelope::Program(transaction.clone())
-                    .program_invocation_id()
-                    .map_err(|error| format!("derive transaction origin: {error}"))?;
-                (&transaction.payment, commitment, Some(id), None)
+    let mut next = previous_next_id;
+    let mut previous_operation = None;
+    let mut emission_seen = false;
+    for (operation_index, ids) in creations {
+        if ids.is_empty() {
+            continue;
+        }
+        let (created_at, deploy_operation_id) = match operation_index {
+            Some(index) => {
+                if emission_seen || previous_operation.is_some_and(|previous| previous >= *index) {
+                    return Err("coin creation receipts have invalid operation order".into());
+                }
+                previous_operation = Some(*index);
+                match block
+                    .operations()
+                    .get(*index)
+                    .ok_or("coin creation operation is missing")?
+                {
+                    kernel::operation::BlockOperation::ProgramCall(transaction) => {
+                        let id = AuthorizedProgramEnvelope::Program(transaction.clone())
+                            .program_invocation_id()
+                            .map_err(|error| error.to_string())?;
+                        (Some(id), None)
+                    }
+                    operation @ kernel::operation::BlockOperation::DeployProgram(_) => (
+                        None,
+                        Some(
+                            operation
+                                .id()
+                                .map_err(|error| error.to_string())?
+                                .into_bytes(),
+                        ),
+                    ),
+                }
             }
-            kernel::operation::BlockOperation::DeployProgram(deploy) => {
-                let commitment = deploy
-                    .commitment(chain)
-                    .map_err(|error| format!("derive deploy coin origin: {error}"))?;
-                let id = operation
-                    .id()
-                    .map_err(|error| format!("derive deploy operation id: {error}"))?
-                    .into_bytes();
-                (&deploy.payment, commitment, None, Some(id))
+            None => {
+                if emission_seen || block.is_genesis() || ids.len() != 1 {
+                    return Err("coin creation receipt has invalid emission".into());
+                }
+                emission_seen = true;
+                (None, None)
             }
         };
-        let (_, outputs) = spend
-            .coin_parts()
-            .ok_or("transaction has no coin outputs")?;
-        let output_count = outputs.len() + usize::from(!spend.charges.miner_fee.is_zero());
-        for index in 0..output_count {
-            let index = u32::try_from(index).map_err(|_| "coin output index exceeds u32")?;
+        for &id in ids {
+            if id.sequence() != next {
+                return Err("coin creation receipt has a nonsequential ID".into());
+            }
+            next = next
+                .checked_add(1)
+                .ok_or("coin creation counter overflow")?;
             origins.push((
-                CoinShare::from_output(commitment.as_bytes(), index),
+                id,
                 CoinOrigin {
                     created_at,
                     deploy_operation_id,
-                    created_in: height,
+                    created_in: block.height(),
                 },
             ));
         }
+    }
+    if next != block.header.next_coin_id {
+        return Err("coin creation receipts do not match the block counter".into());
     }
     Ok(origins)
 }
@@ -481,11 +481,12 @@ fn block_coin_origins(
 fn insert_coin_origins(
     table: &mut redb::Table<'_, &[u8], &[u8]>,
     block: &kernel::blockchain::Block,
-    chain: ChainContext,
+    creations: &CoinCreations,
+    previous_next_id: u64,
 ) -> Result<(), String> {
-    for (share, origin) in block_coin_origins(block, chain)? {
+    for (share, origin) in block_coin_origins(block, creations, previous_next_id)? {
         if table
-            .get(share.as_bytes().as_slice())
+            .get(share.into_bytes().as_slice())
             .map_err(|error| format!("inspect coin origin: {error}"))?
             .is_some()
         {
@@ -494,7 +495,7 @@ fn insert_coin_origins(
         let bytes =
             borsh::to_vec(&origin).map_err(|error| format!("encode coin origin: {error}"))?;
         table
-            .insert(share.as_bytes().as_slice(), bytes.as_slice())
+            .insert(share.into_bytes().as_slice(), bytes.as_slice())
             .map_err(|error| format!("insert coin origin: {error}"))?;
     }
     Ok(())
@@ -503,6 +504,7 @@ fn insert_coin_origins(
 #[cfg(test)]
 mod coin_origin_tests {
     use super::*;
+    use kernel::common::ChainContext;
     use kernel::{
         blockchain::{Block, Emission, GENESIS_TARGET_BITS},
         common::Nonce,
@@ -521,7 +523,7 @@ mod coin_origin_tests {
         let chain = ChainContext::new([7; kernel::crypto::HASH_SIZE]);
         let mut spend = CoinTransition::coin(
             signer,
-            vec![CoinShare::from_bytes([1; kernel::crypto::HASH_SIZE])],
+            vec![CoinShare::from_sequence(1)],
             vec![CoinOutput::new(signer, Zeno::from_zeno(10))],
         )
         .unwrap();
@@ -533,13 +535,12 @@ mod coin_origin_tests {
             call,
             payment: spend.clone(),
             authorization: AccountAuthorization {
-                salt: [0; 16],
                 public_key: seed.public_key(),
                 signature: seed.sign(commitment.as_bytes()),
             },
         }));
         let tx_id = tx.program_invocation_id().unwrap();
-        let block = Block::from_protocol_operations(
+        let mut block = Block::from_protocol_operations(
             Height(1),
             kernel::crypto::PreviousHash([2; kernel::crypto::HASH_SIZE]),
             GENESIS_TARGET_BITS,
@@ -551,12 +552,14 @@ mod coin_origin_tests {
             vec![tx.into()],
         )
         .unwrap();
-        let origins = block_coin_origins(&block, chain).unwrap();
-        let stored_call = &block.operations()[0].as_program_call().unwrap().call;
-        let spend_commitment =
-            program_invocation_commitment(signer, stored_call, &spend, chain).unwrap();
+        block.header.next_coin_id = 4;
+        let creations = vec![
+            (Some(0), vec![CoinShare::new(1), CoinShare::new(2)]),
+            (None, vec![CoinShare::new(3)]),
+        ];
+        let origins = block_coin_origins(&block, &creations, 1).unwrap();
         for index in 0..2 {
-            let share = CoinShare::from_output(spend_commitment.as_bytes(), index);
+            let share = CoinShare::new(index + 1);
             assert_eq!(
                 origins
                     .iter()
@@ -582,7 +585,7 @@ mod coin_origin_tests {
         let chain = ChainContext::new([8; kernel::crypto::HASH_SIZE]);
         let mut payment = CoinTransition::coin(
             owner,
-            vec![CoinShare::from_bytes([2; kernel::crypto::HASH_SIZE])],
+            vec![CoinShare::from_sequence(2)],
             vec![CoinOutput::new(owner, Zeno::from_zeno(10))],
         )
         .unwrap();
@@ -600,7 +603,6 @@ mod coin_origin_tests {
             },
             payment,
             authorization: AccountAuthorization {
-                salt: [0; 16],
                 public_key: seed.public_key(),
                 signature: seed.sign(&[0; kernel::crypto::HASH_SIZE]),
             },
@@ -609,7 +611,7 @@ mod coin_origin_tests {
         deploy.authorization.signature = seed.sign(commitment.as_bytes());
         let operation = BlockOperation::DeployProgram(Box::new(deploy));
         let operation_id = operation.id().unwrap().into_bytes();
-        let block = Block::from_protocol_operations(
+        let mut block = Block::from_protocol_operations(
             Height(1),
             kernel::crypto::PreviousHash([2; kernel::crypto::HASH_SIZE]),
             GENESIS_TARGET_BITS,
@@ -621,14 +623,14 @@ mod coin_origin_tests {
             vec![operation],
         )
         .unwrap();
-        let deploy = match &block.operations()[0] {
-            BlockOperation::DeployProgram(deploy) => deploy,
-            _ => unreachable!(),
-        };
-        let commitment = deploy.commitment(chain).unwrap();
-        let origins = block_coin_origins(&block, chain).unwrap();
+        block.header.next_coin_id = 4;
+        let creations = vec![
+            (Some(0), vec![CoinShare::new(1), CoinShare::new(2)]),
+            (None, vec![CoinShare::new(3)]),
+        ];
+        let origins = block_coin_origins(&block, &creations, 1).unwrap();
         for index in 0..2 {
-            let share = CoinShare::from_output(commitment.as_bytes(), index);
+            let share = CoinShare::new(index + 1);
             assert_eq!(
                 origins
                     .iter()
@@ -730,7 +732,9 @@ where
     let first = blocks()
         .next()
         .ok_or("cannot rebuild indexes from an empty chain")??;
-    let chain = genesis_context(&first.bytes)?;
+    if !decode_canonical_block(&first.bytes)?.is_genesis() {
+        return Err("first canonical block is not genesis".into());
+    }
     drop(first);
     let database = open(directory)?;
 
@@ -771,6 +775,7 @@ where
             .map_err(|error| format!("clear coin origin index: {error}"))?;
 
         let mut tip = None;
+        let mut next_coin_id = 1;
         for block in blocks() {
             let block = block?;
             let canonical = decode_canonical_block(&block.bytes)?;
@@ -780,7 +785,13 @@ where
                 return Err("canonical blocks changed before index rebuild".into());
             }
             tip = Some((block.height, block.hash));
-            insert_coin_origins(&mut origin_index, &canonical, chain)?;
+            insert_coin_origins(
+                &mut origin_index,
+                &canonical,
+                &block.coin_creations,
+                next_coin_id,
+            )?;
+            next_coin_id = canonical.header.next_coin_id;
             if block_index
                 .get(block.hash.as_slice())
                 .map_err(|error| format!("inspect block hash index: {error}"))?
@@ -847,7 +858,7 @@ where
             .insert(PROGRAM_PROGRAM_INDEX_VERSION_KEY, &[1_u8][..])
             .map_err(|e| format!("write program program_id index version: {e}"))?;
         metadata
-            .insert(COIN_ORIGIN_INDEX_VERSION_KEY, &[1_u8][..])
+            .insert(COIN_ORIGIN_INDEX_VERSION_KEY, &[2_u8][..])
             .map_err(|error| format!("write coin origin index version: {error}"))?;
     }
 
@@ -983,9 +994,9 @@ fn initialize(database: &Database) -> Result<(), String> {
 
         match stored_chain_spec {
             Some(hash) if hash.as_slice() != expected_chain_spec => {
-                // Shielded state, asset units and authorization encoding belong
-                // to a reset chain. Historical database identities cannot be
-                // adopted by changing metadata while retaining incompatible bytes.
+                // Asset units and authorization encoding belong to a reset
+                // chain. Historical database identities cannot be adopted by
+                // changing metadata while retaining incompatible bytes.
                 return Err("redb chain specification does not match this node; use a fresh data directory for the reset chain".into());
             }
 
@@ -1430,13 +1441,17 @@ pub fn append_block_and_replace_mempool(
             .insert(block.height, block.bytes.as_slice())
             .map_err(|error| format!("insert block: {error}"))?;
 
-        let genesis_bytes = blocks
-            .get(0)
-            .map_err(|error| format!("read genesis for coin origin: {error}"))?
-            .ok_or("genesis block missing while indexing coin origin")?
-            .value()
-            .to_vec();
-        let chain = genesis_context(&genesis_bytes)?;
+        let previous_next_id = if block.height == 0 {
+            1
+        } else {
+            let previous = blocks
+                .get(block.height - 1)
+                .map_err(|error| format!("read parent coin counter: {error}"))?
+                .ok_or("parent block missing while indexing coin origins")?;
+            decode_canonical_block(previous.value())?
+                .header
+                .next_coin_id
+        };
         let canonical = decode_canonical_block(&block.bytes)?;
         if canonical.height().0 != block.height
             || canonical.hash().map_err(|error| error.to_string())?.0 != block.hash
@@ -1446,7 +1461,12 @@ pub fn append_block_and_replace_mempool(
         let mut origin_index = transaction
             .open_table(COIN_ORIGIN_INDEX)
             .map_err(|error| format!("open coin origin index: {error}"))?;
-        insert_coin_origins(&mut origin_index, &canonical, chain)?;
+        insert_coin_origins(
+            &mut origin_index,
+            &canonical,
+            &block.coin_creations,
+            previous_next_id,
+        )?;
 
         let mut block_index = transaction
             .open_table(BLOCK_HASH_INDEX)
@@ -1477,7 +1497,7 @@ pub fn append_block_and_replace_mempool(
         let has_origin_version = metadata
             .get(COIN_ORIGIN_INDEX_VERSION_KEY)
             .map_err(|error| format!("read coin origin index version: {error}"))?
-            .is_some_and(|value| value.value() == [1_u8]);
+            .is_some_and(|value| value.value() == [2_u8]);
 
         let previous_index_height = previous_index_height
             .and_then(|bytes| <[u8; 8]>::try_from(bytes).ok())
@@ -1498,7 +1518,7 @@ pub fn append_block_and_replace_mempool(
                 .insert(INDEX_TIP_HASH_KEY, block.hash.as_slice())
                 .map_err(|error| format!("write canonical index tip hash: {error}"))?;
             metadata
-                .insert(COIN_ORIGIN_INDEX_VERSION_KEY, &[1_u8][..])
+                .insert(COIN_ORIGIN_INDEX_VERSION_KEY, &[2_u8][..])
                 .map_err(|error| format!("write coin origin index version: {error}"))?;
         }
 
@@ -1567,7 +1587,9 @@ where
     let first = blocks()
         .next()
         .ok_or("canonical reorg cannot persist an empty chain")??;
-    let chain = genesis_context(&first.bytes)?;
+    if !decode_canonical_block(&first.bytes)?.is_genesis() {
+        return Err("first canonical block is not genesis".into());
+    }
     drop(first);
     let database = open(directory)?;
 
@@ -1629,6 +1651,7 @@ where
             .map_err(|error| format!("clear coin origin index: {error}"))?;
 
         let mut tip = None;
+        let mut next_coin_id = 1;
         for block in blocks() {
             let block = block?;
             let canonical_block = decode_canonical_block(&block.bytes)?;
@@ -1637,7 +1660,13 @@ where
             {
                 return Err("stored block identity does not match coin origin source".into());
             }
-            insert_coin_origins(&mut origin_index, &canonical_block, chain)?;
+            insert_coin_origins(
+                &mut origin_index,
+                &canonical_block,
+                &block.coin_creations,
+                next_coin_id,
+            )?;
+            next_coin_id = canonical_block.header.next_coin_id;
             canonical
                 .insert(block.height, block.bytes.as_slice())
                 .map_err(|error| format!("insert canonical block: {error}"))?;
@@ -1685,7 +1714,7 @@ where
             .insert(INDEX_TIP_HASH_KEY, tip_hash.as_slice())
             .map_err(|error| format!("write canonical index tip hash: {error}"))?;
         metadata
-            .insert(COIN_ORIGIN_INDEX_VERSION_KEY, &[1_u8][..])
+            .insert(COIN_ORIGIN_INDEX_VERSION_KEY, &[2_u8][..])
             .map_err(|error| format!("write coin origin index version: {error}"))?;
 
         metadata
@@ -2177,6 +2206,7 @@ mod snapshot_checkpoint_tests {
             bytes: kernel::codec::block_bytes(&genesis).unwrap(),
             transactions: vec![],
             activities: vec![],
+            coin_creations: vec![],
         };
         append_block_and_replace_mempool(&directory, &stored, &[]).unwrap();
         (directory, stored, vec![(Height(0), genesis.header)])

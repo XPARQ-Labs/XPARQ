@@ -21,7 +21,7 @@ fn program_id(byte: u8) -> ProgramId {
 fn coin_coin_failure_after_each_mutation_restores_state_and_retry_root() {
     let owner = program_id(1);
 
-    let input = CoinShare::from_bytes([3; crypto::HASH_SIZE]);
+    let input = CoinShare::from_sequence(3);
 
     let mut original = LedgerState::default();
 
@@ -116,7 +116,7 @@ fn burn_accounting_and_invalid_rollback_journal_fail_without_partial_mutation() 
     let before = state.clone();
 
     let corrupt = CoinRollbackJournal {
-        created_coin_ids: vec![CoinShare::from_bytes([9; crypto::HASH_SIZE])],
+        created_coin_ids: vec![CoinShare::from_sequence(9)],
 
         mined: Zeno::from_zeno(10),
 

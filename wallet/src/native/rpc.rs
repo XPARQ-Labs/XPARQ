@@ -8,6 +8,19 @@ use serde::Deserialize;
 
 use super::AccountResponse;
 
+/// Bind numeric input references to the chain prefix that contains them.
+pub(super) fn fetch_chain_anchor(rpc: &str) -> Result<kernel::crypto::BlockHash, String> {
+    let status: serde_json::Value = http_get_json(rpc, "/status")?;
+    let hash = status["tip_hash"]
+        .as_str()
+        .ok_or("node returned no chain anchor")?;
+    let bytes: [u8; 32] = hex::decode(hash)
+        .map_err(|_| "node returned an invalid chain anchor")?
+        .try_into()
+        .map_err(|_| "node returned an invalid chain anchor")?;
+    Ok(kernel::crypto::BlockHash(bytes))
+}
+
 pub(super) fn fetch_account(rpc: &str, program_id: &str) -> Result<AccountResponse, String> {
     let mut response: AccountResponse =
         http_get_json(rpc, &format!("/program/coins/{program_id}"))?;
@@ -116,7 +129,7 @@ mod tests {
         let program = "a".repeat(64);
         let expected_program = program.clone();
         let server = std::thread::spawn(move || {
-            let cursor = "1".repeat(64);
+            let cursor = "1".to_string();
             for page in 0..2 {
                 let (mut stream, _) = listener.accept().unwrap();
                 stream
@@ -140,7 +153,7 @@ mod tests {
                 let body = serde_json::to_vec(&serde_json::json!({
                     "next_height": 11,
                     "utxo_snapshot": "snapshot",
-                    "utxos": [{"id": if page == 0 { cursor.clone() } else { "2".repeat(64) }, "amount": 100, "reserved": page == 1}],
+                    "utxos": [{"id": if page == 0 { cursor.clone() } else { "2".to_string() }, "amount": 100, "reserved": page == 1}],
                     "next_utxo_offset": if page == 0 { Some(1) } else { None },
                     "next_utxo_cursor": if page == 0 { Some(cursor.clone()) } else { None }
                 })).unwrap();
@@ -157,7 +170,7 @@ mod tests {
         server.join().unwrap();
         assert_eq!(account.next_height, 11);
         assert_eq!(account.utxos.len(), 2);
-        assert_eq!(account.utxos[0].id, "1".repeat(64));
+        assert_eq!(account.utxos[0].id, "1");
         assert_eq!(account.utxos[0].amount, 100);
         assert!(!account.utxos[0].reserved);
         assert!(account.utxos[1].reserved);

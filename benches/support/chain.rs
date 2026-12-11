@@ -27,6 +27,7 @@ pub fn transfer(
     amount: u64,
     recipients: &[ProgramId],
     chain: ChainContext,
+    anchor: kernel::crypto::BlockHash,
     split_evenly: bool,
 ) -> BlockOperation {
     let public_key = key.public_key();
@@ -44,9 +45,9 @@ pub fn transfer(
                 .collect(),
             CoinCharges::new(fee),
         )
-        .unwrap(),
+        .unwrap()
+        .with_anchor(anchor),
         authorization: AccountAuthorization {
-            salt: [0; 16],
             public_key,
             signature: AccountSignature {
                 account: key.scheme(),
@@ -85,7 +86,8 @@ pub fn transfer(
     );
     tx.payment =
         CoinTransition::coin_with_charges(signer, vec![input], outputs, CoinCharges::new(fee))
-            .unwrap();
+            .unwrap()
+            .with_anchor(anchor);
     assert_eq!(
         canonical_length(&BlockOperationRef::ProgramCall(&tx)).unwrap() as u64,
         size
@@ -106,9 +108,8 @@ pub fn candidate(ledger: &Ledger, miner: ProgramId, operations: Vec<BlockOperati
         operations,
     )
     .unwrap();
-    let (root, weight) = ledger.preview_block_commitments(&block).unwrap();
-    block.set_state_root(root);
-    block.set_block_weight(weight);
+    block.header.pow_key = kernel::consensus::expected_next_pow_key(&ledger.chain).unwrap();
+    ledger.prepare_block_commitments(&mut block).unwrap();
     block.validate_structure().unwrap();
     let mut memory = new_pow_memory();
     let target = PoWTarget::from_compact(block.target_bits()).unwrap();
@@ -156,6 +157,7 @@ pub fn fixtures(shares_per_key: usize) -> (Ledger, Vec<SigningSeed>, ChainContex
         coin.amount.as_zeno(),
         &recipients,
         chain,
+        ledger.tip_hash().unwrap(),
         true,
     );
     let block = candidate(&ledger, miner, vec![funding]);

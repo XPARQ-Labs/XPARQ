@@ -290,11 +290,12 @@ impl Engine<'_> {
                         return Err(ExecutionError::InvalidOperand);
                     }
                     let actor = Owner::Program(id);
-                    let metadata = crate::monetary::asset::Metadata::new(
+                    let metadata = crate::monetary::asset::Metadata::with_decimals(
                         request.name.clone(),
                         request.max_supply,
                         actor,
                         actor,
+                        request.decimals,
                     )
                     .map_err(|_| ExecutionError::InvalidOperand)?;
                     let asset = AssetContract::derive(&metadata, request.nonce)

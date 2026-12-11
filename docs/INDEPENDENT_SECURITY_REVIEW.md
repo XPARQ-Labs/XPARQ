@@ -3,7 +3,8 @@
 Status: prepared for external review; **not independently reviewed**.
 
 Working tree baseline: `d500f2a7e4d438be16cba2096686ebe43bcb4a54`.
-Pin a reviewed commit before release. The SHA-256 inventory under `docs/audit/`
+This historical baseline predates the signature-policy v4 and wallet v3 reset;
+pin a new reviewed commit before release. The SHA-256 inventory under `docs/audit/`
 identifies submitted source; it is traceability, not an audit or a complete
 dependency inventory.
 
@@ -19,7 +20,7 @@ Independently examine:
    including buffer guards and Debug changes.
 2. Seed derivation/entropy, secret copies and lifetimes, panic behavior and practical
    side channels. Review optional SHA2 separately before any consensus proposal.
-3. Scheme/key/salt binding to ProgramId, chain-bound commitments, caller identity,
+3. Scheme/key binding to the salt-free v4 ProgramId, chain-bound commitments, caller identity,
    replay resistance, deployed-program ownership and foreign UTXO/asset rejection.
 4. VM/kernel separation, forged call frames, foreign storage, unaccounted coin,
    asset mint authority, resource bounds, rollback and panic atomicity.

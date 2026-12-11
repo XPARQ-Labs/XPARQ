@@ -74,107 +74,19 @@ impl LedgerState {
         applications: &dyn crate::program::application::ApplicationExecutor,
     ) -> Result<StateRollbackJournal, LedgerError> {
         let height = prepared.height;
-        let shielded_delta = prepared.shielded_delta;
         let tx = prepared.invocation;
-        #[cfg(feature = "shielded")]
-        let actor = tx.signer;
 
         let commitment =
             crate::program::program_invocation_commitment(tx.signer, &tx.call, &tx.payment, chain)
                 .map_err(crate::consensus::ProgramConsensusError::Intent)?;
 
         let mut vm_coin = CoinRollbackJournal::default();
-        #[cfg(feature = "shielded")]
-        let (mut shielded_journal, mut shielded_asset_journal, mut shielded_asset_shares_journal) =
-            (None, None, None);
-        #[cfg(not(feature = "shielded"))]
-        let (shielded_journal, shielded_asset_journal, shielded_asset_shares_journal) =
-            (None, None, None);
         let (journal, program_journal) =
             match crate::program::system::script::execute::decode_program(&tx.call)
                 .map_err(|_| StateError::InvalidTransition)?
             {
                 crate::program::system::script::execute::DecodedProgramCall::XpqTransfer => {
                     (None, None)
-                }
-
-                crate::program::system::script::execute::DecodedProgramCall::Shielded(tx) => {
-                    #[cfg(feature = "shielded")]
-                    {
-                        let asset = tx.asset;
-                        if tx.actor != actor {
-                            return Err(StateError::InvalidTransition.into());
-                        }
-                        if asset == crate::shielded::XPQ_SHIELDED_ASSET {
-                            let public = tx
-                                .public_inputs()
-                                .map_err(|_| StateError::InvalidTransition)?;
-                            let anchor = self
-                                .shielded
-                                .anchor()
-                                .map_err(|_| StateError::InvalidTransition)?;
-                            if public.iter().any(|action| action.anchor != anchor) {
-                                return Err(StateError::InvalidTransition.into());
-                            }
-                            shielded_journal = Some(
-                                self.shielded
-                                    .apply_verified(&tx)
-                                    .map_err(|_| StateError::InvalidTransition)?,
-                            );
-                        } else {
-                            let pool = self.shielded_assets.entry(asset).or_default();
-                            let public = tx
-                                .public_inputs()
-                                .map_err(|_| StateError::InvalidTransition)?;
-                            let anchor =
-                                pool.anchor().map_err(|_| StateError::InvalidTransition)?;
-                            if public.iter().any(|action| action.anchor != anchor) {
-                                return Err(StateError::InvalidTransition.into());
-                            }
-                            shielded_asset_journal = Some((
-                                asset,
-                                pool.apply_verified(&tx)
-                                    .map_err(|_| StateError::InvalidTransition)?,
-                            ));
-                            shielded_asset_shares_journal = Some(
-                                self.extensions
-                                    .assets
-                                    .settle_shielded(
-                                        asset,
-                                        &tx.transparent_inputs,
-                                        tx.transparent_output,
-                                        Owner::Program(actor),
-                                        commitment.into_bytes(),
-                                    )
-                                    .map_err(|_| StateError::InvalidTransition)?,
-                            );
-                            let fee_proof = tx
-                                .xpq_fee_payment
-                                .as_deref()
-                                .ok_or(StateError::InvalidTransition)?;
-                            let fee_public = fee_proof
-                                .public_inputs()
-                                .map_err(|_| StateError::InvalidTransition)?;
-                            let fee_anchor = self
-                                .shielded
-                                .anchor()
-                                .map_err(|_| StateError::InvalidTransition)?;
-                            if fee_public.iter().any(|action| action.anchor != fee_anchor) {
-                                return Err(StateError::InvalidTransition.into());
-                            }
-                            shielded_journal = Some(
-                                self.shielded
-                                    .apply_verified(fee_proof)
-                                    .map_err(|_| StateError::InvalidTransition)?,
-                            );
-                        }
-                        (None, None)
-                    }
-                    #[cfg(not(feature = "shielded"))]
-                    {
-                        let _ = tx;
-                        return Err(StateError::InvalidTransition.into());
-                    }
                 }
 
                 crate::program::system::script::execute::DecodedProgramCall::Vm(id) => {
@@ -187,22 +99,12 @@ impl LedgerState {
                 }
 
                 crate::program::system::script::execute::DecodedProgramCall::Asset(call) => {
-                    let bytes = crypto::canonical_bytes(&(
-                        chain.genesis_hash,
-                        tx.signer,
-                        &tx.call,
-                        &tx.payment,
-                    ))?;
-
                     let journal = crate::program::asset_host::execute_asset(
                         applications,
                         &mut self.extensions.assets,
                         &call,
                         crate::ledger::utxo::ExecutionContext {
                             actor: Owner::Program(tx.signer),
-
-                            commitment: crypto::domain(crypto::HashDomain::AssetIntent, &bytes)
-                                .into_bytes(),
                         },
                     )
                     .map_err(|_| StateError::InvalidTransition)?;
@@ -211,16 +113,18 @@ impl LedgerState {
                 }
             };
 
-        let mut coin = self.execute_coin_program_with_shielded_delta(
+        let mut coin = self.execute_coin_program_with_applications(
             &tx.payment,
             commitment,
             miner,
-            shielded_delta,
             applications,
         )?;
 
         coin.consumed_coins.append(&mut vm_coin.consumed_coins);
         coin.created_coin_ids.append(&mut vm_coin.created_coin_ids);
+        if vm_coin.previous_next_coin_id.is_some() {
+            coin.previous_next_coin_id = vm_coin.previous_next_coin_id;
+        }
 
         self.validate_supply_invariants()?;
 
@@ -230,9 +134,6 @@ impl LedgerState {
             program: program_journal,
 
             extension: journal,
-            shielded: shielded_journal,
-            shielded_asset: shielded_asset_journal,
-            shielded_asset_shares: shielded_asset_shares_journal,
         })
     }
 }

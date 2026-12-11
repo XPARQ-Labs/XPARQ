@@ -27,8 +27,13 @@ pub const GENESIS_TARGET_BITS: u32 = 0x207f_ffff;
 #[derive(BorshSerialize, BorshDeserialize, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Header {
     pub previous_hash: PreviousHash,
+    /// Historical RandomX key-block hash; zero denotes the bootstrap epoch.
+    pub pow_key: Hash,
     pub merkle_root: MerkleHash,
     pub state_root: StateRoot,
+    /// Next unallocated sequence IDs after this block's execution.
+    pub next_coin_id: u64,
+    pub next_asset_share_id: u64,
     pub target_bits: u32,
     /// Canonical serialized block size plus any ledger execution reservation.
     pub block_weight: u32,
@@ -46,8 +51,11 @@ impl Header {
     ) -> Self {
         Self {
             previous_hash,
+            pow_key: Hash::ZERO,
             merkle_root,
             state_root,
+            next_coin_id: 1,
+            next_asset_share_id: 1,
             target_bits,
             block_weight,
             nonce,
@@ -248,11 +256,17 @@ impl Block {
     /// Signatures, values, state burn, and state root execution remain
     /// consensus/ledger responsibilities.
     pub fn validate_structure(&self) -> Result<(), BlockError> {
+        if self.header.next_coin_id == 0 || self.header.next_asset_share_id == 0 {
+            return Err(BlockError::InvalidOperation);
+        }
         if self.body.operations.len() > MAX_BLOCK_OPERATIONS {
             return Err(BlockError::InvalidOperation);
         }
 
         if self.is_genesis() {
+            if self.header.next_coin_id != 1 || self.header.next_asset_share_id != 1 {
+                return Err(BlockError::InvalidOperation);
+            }
             if self.body.emission.is_some() {
                 return Err(BlockError::UnexpectedEmission);
             }
@@ -518,7 +532,7 @@ mod p3e_replay_tests {
 
         let intent = CoinTransition::coin(
             signer,
-            vec![CoinShare::from_bytes([0x31; crypto::HASH_SIZE])],
+            vec![CoinShare::from_sequence(0x31)],
             vec![CoinOutput::new(signer, Zeno::from_zeno(1))],
         )
         .expect("valid structural spend fixture");
@@ -532,7 +546,6 @@ mod p3e_replay_tests {
             call,
             payment: intent,
             authorization: AccountAuthorization {
-                salt: [0; 16],
                 public_key: seed.public_key(),
                 signature: seed.sign(commitment.as_bytes()),
             },

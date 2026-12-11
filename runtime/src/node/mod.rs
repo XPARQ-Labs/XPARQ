@@ -249,6 +249,9 @@ mod recovery;
 mod rpc;
 mod state;
 mod util;
+mod wallet_commands;
+
+pub(crate) use mining::{log_info, log_node};
 
 pub fn run(args: Vec<String>) -> Result<(), String> {
     match args.first().map(String::as_str) {
@@ -257,7 +260,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
         Some("info") => config::print_network_info(),
         Some("peers") => {
             if args.len() > 2 {
-                return Err("usage: node peers [data-dir]".into());
+                return Err("usage: xparq peers [data-dir]".into());
             }
             print_stored_peers(args.get(1).map(String::as_str))
         }
@@ -271,7 +274,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
                         return Err(format!("unknown check option: {value}"));
                     }
                     value if path.is_none() => path = Some(value),
-                    _ => return Err("usage: node check [database] [--full]".into()),
+                    _ => return Err("usage: xparq check [database] [--full]".into()),
                 }
             }
             state::check_database(path, full)
@@ -292,6 +295,14 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
             args.get(1).map(String::as_str),
             args.get(2).ok_or("missing deploy hex")?,
         ),
+        Some("wallet") => wallet_commands::wallet(&args[1..]),
+        Some("send") | Some("scan") => wallet_commands::command(args[0].as_str(), &args[1..]),
+        Some(command) if wallet_commands::is_wallet_command(command) => {
+            wallet_commands::command(command, &args[1..])
+        }
+        Some("program-account") if args[1..].iter().any(|arg| arg == "--program-id") => {
+            wallet_commands::command("program-account", &args[1..])
+        }
         Some("mempool") => mempool::print_mempool(args.get(1).map(String::as_str)),
         Some("program-account") => explorer::print_account(
             args.get(1).map(String::as_str),
@@ -317,7 +328,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
             args.get(2).ok_or("missing peer address")?,
         ),
         Some("version") | Some("--version") | Some("-V") => {
-            println!("node {}", env!("CARGO_PKG_VERSION"));
+            println!("xparq {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
         Some("help") | Some("--help") | Some("-h") => {
@@ -390,13 +401,16 @@ fn print_stored_peers(path: Option<&str>) -> Result<(), String> {
 
 fn run_automatic(args: &[String]) -> Result<(), String> {
     let config = RunConfig::parse(args)?;
+    if config.miner.is_some() {
+        mining::start_mining_dashboard();
+    }
     state::load_or_initialize(&config.database)?;
     chain_minimums::configure(&config.database, config.chain_minimums)?;
-    println!(
+    log_info(format!(
         "chain_minimums: work={} weight={}",
         util::format_work(config.chain_minimums.work.to_be_limbs()),
         config.chain_minimums.weight
-    );
+    ));
     config::configure_public_address(&config)?;
     let sync_gate = Arc::new(p2p::SyncGate::new(p2p::MAX_CONCURRENT_SYNC_SESSIONS));
 
@@ -404,7 +418,7 @@ fn run_automatic(args: &[String]) -> Result<(), String> {
     let rpc_listen = config.rpc_listen.clone();
     thread::spawn(move || {
         if let Err(error) = rpc::serve_rpc_database(rpc_database, &rpc_listen) {
-            eprintln!("node: RPC stopped: {error}");
+            log_node(format!("node: RPC stopped: {error}"));
         }
     });
 
@@ -419,19 +433,16 @@ fn run_automatic(args: &[String]) -> Result<(), String> {
         thread::spawn(move || mining::mining_loop(database, miner));
     }
 
-    println!("database: {}", config.database.display());
-    println!("rpc: http://{}", config.rpc_listen);
-    println!("outbound_peers: {}", config.peers.len());
+    log_info(format!("database: {}", config.database.display()));
+    log_info(format!("rpc: http://{}", config.rpc_listen));
+    log_info(format!("outbound_peers: {}", config.peers.len()));
     if config.miner.is_some() {
-        println!("mining: enabled on the local canonical tip");
+        log_info("mining: enabled on the local canonical tip");
     } else {
-        println!("mining: disabled");
+        log_info("mining: disabled");
     }
-    p2p::serve_p2p_database(config.database, &config.p2p_listen)
+    p2p::serve_p2p_database(config.database, &config.p2p_listen, sync_gate)
 }
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(all(test, feature = "shielded"))]
-mod shielded_tests;

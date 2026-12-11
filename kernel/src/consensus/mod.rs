@@ -4,7 +4,7 @@
 //! - block: canonical block admission/application
 //! - program_call: authorization and value validation for program calls
 //! - policy: WBDA, emission, and protocol burn
-//! - pow: Argon2id proof of work
+//! - pow: RandomX proof of work
 //! - fork: fork choice and reorganization planning
 //! - header: header-only synchronization validation
 

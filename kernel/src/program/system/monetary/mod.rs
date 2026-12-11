@@ -16,8 +16,6 @@ pub enum MonetaryOpcode {
     CreateAsset = 2,
     Mint = 3,
     Burn = 4,
-    /// Native shielded-pool transfer verified by the Halo2 circuit.
-    Shielded = 5,
 }
 
 /// Currency selector for the shared transfer and burn operations.
@@ -32,8 +30,6 @@ pub enum Currency {
 pub enum MonetaryCall {
     TransferCoin,
     Asset(AssetCall),
-    /// A shielded transfer for consensus proof verification.
-    Shielded(crate::shielded::ShieldedTransaction),
 }
 
 pub fn decode(opcode: u8, payload: &[u8]) -> Result<MonetaryCall, ProgramError> {
@@ -73,72 +69,9 @@ pub fn decode(opcode: u8, payload: &[u8]) -> Result<MonetaryCall, ProgramError> 
         }
         2 => AssetOpcode::Register,
         3 => AssetOpcode::Mint,
-        5 => {
-            let transaction =
-                borsh::from_slice(payload).map_err(|_| ProgramError::InvalidPayload)?;
-            validate_shielded_shape(&transaction)?;
-            return Ok(MonetaryCall::Shielded(transaction));
-        }
         _ => return Err(ProgramError::UnknownOpcode),
     };
     asset_program::decode(asset_opcode as u8, payload).map(MonetaryCall::Asset)
-}
-
-fn validate_shielded_shape(
-    transaction: &crate::shielded::ShieldedTransaction,
-) -> Result<(), ProgramError> {
-    if transaction.format_version != crate::shielded::SHIELDED_TRANSACTION_VERSION
-        || transaction.nullifiers.is_empty()
-        || transaction.outputs.is_empty()
-        || transaction.outputs.len() != transaction.encrypted_outputs.len()
-        || transaction.nullifiers.len() > crate::program::MAX_PROGRAM_ITEMS
-        || transaction.outputs.len() > crate::program::MAX_PROGRAM_ITEMS
-        || transaction.proof.is_empty()
-        || transaction.proof.len() > crate::program::MAX_PROGRAM_INVOCATION_SIZE
-        || transaction
-            .encrypted_outputs
-            .iter()
-            .any(|note| note.ciphertext.len() != crate::shielded::SHIELDED_NOTE_CIPHERTEXT_SIZE)
-        || transaction.xpq_fee_payment.as_deref().is_some_and(|fee| {
-            fee.format_version != crate::shielded::SHIELDED_TRANSACTION_VERSION
-                || fee.asset != crate::shielded::XPQ_SHIELDED_ASSET
-                || fee.xpq_fee_payment.is_some()
-                || fee.nullifiers.is_empty()
-                || fee.outputs.is_empty()
-                || fee.nullifiers.len() != fee.outputs.len()
-                || fee.outputs.len() != fee.encrypted_outputs.len()
-                || fee.proof.is_empty()
-                || fee.proof.len() > crate::program::MAX_PROGRAM_INVOCATION_SIZE
-        })
-    {
-        return Err(ProgramError::InvalidPayload);
-    }
-    if transaction
-        .nullifiers
-        .iter()
-        .collect::<std::collections::BTreeSet<_>>()
-        .len()
-        != transaction.nullifiers.len()
-    {
-        return Err(ProgramError::InvalidPayload);
-    }
-    if let Some(fee_payment) = transaction.xpq_fee_payment.as_deref() {
-        validate_shielded_shape(fee_payment)?;
-    }
-    Ok(())
-}
-
-/// Encode a shielded-pool operation on the native monetary route.
-pub fn shielded_call(
-    transaction: &crate::shielded::ShieldedTransaction,
-) -> Result<ProgramCall, ProgramError> {
-    let call = ProgramCall {
-        program: SystemProgramId::MONETARY,
-        opcode: MonetaryOpcode::Shielded as u8,
-        payload: borsh::to_vec(transaction).map_err(|_| ProgramError::InvalidPayload)?,
-    };
-    decode(call.opcode, &call.payload)?;
-    Ok(call)
 }
 
 pub fn transfer_coin() -> ProgramCall {
@@ -189,15 +122,33 @@ mod tests {
     };
 
     #[test]
+    fn unsupported_opcodes_are_rejected_before_payload_decoding() {
+        for opcode in std::iter::once(0).chain(5..=u8::MAX) {
+            for payload in [&[][..], &[Currency::Coin as u8], &[Currency::Asset as u8]] {
+                assert_eq!(decode(opcode, payload), Err(ProgramError::UnknownOpcode));
+                assert_eq!(
+                    decode_program(&ProgramCall {
+                        program: SystemProgramId::MONETARY,
+                        opcode,
+                        payload: payload.to_vec(),
+                    }),
+                    Err(ProgramError::UnknownOpcode)
+                );
+            }
+        }
+    }
+
+    #[test]
     fn one_route_decodes_all_operations_and_rejects_ambiguous_or_unsupported_calls() {
         let owner = Owner::Program(ProgramId::from_bytes([7; 32]));
         let asset = AssetContract::from_bytes([8; 32]);
-        let share = Share::from_bytes([9; 32]);
+        let share = Share::from_sequence(9);
         let calls = [
             asset_call(
                 AssetOpcode::Register,
                 &Register {
                     name: "UNIFIED".into(),
+                    decimals: 0,
                     max_supply: Unit::from_units(10),
                     initial_mint: Unit::from_units(1),
                     mint_authority: owner,

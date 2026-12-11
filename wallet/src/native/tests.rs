@@ -1,10 +1,26 @@
 use super::wallet_file::write_private_file_atomically;
 use super::*;
-use std::io::Read;
+use std::io::{Read, Write};
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removed_shielded_commands_are_rejected() {
+        for command in [
+            "shielded-address",
+            "shielded-balance",
+            "shielded-shield",
+            "shielded-unshield",
+            "shielded-transfer",
+        ] {
+            assert_eq!(
+                run(vec![command.into()]).unwrap_err(),
+                format!("unknown command `{command}`")
+            );
+        }
+    }
 
     #[test]
     fn new_wallet_defaults_to_24_words_for_every_scheme_and_explicit_12_restores() {

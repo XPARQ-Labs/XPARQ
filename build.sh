@@ -7,7 +7,7 @@ cd -- "$REPO_DIR"
 
 if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
     printf 'Usage: %s [additional cargo build options]\n' "$0"
-    printf 'Build node and wallet in release mode. Example: %s --locked\n' "$0"
+    printf 'Build node in release mode. Example: %s --locked\n' "$0"
     exit 0
 fi
 
@@ -23,6 +23,6 @@ if ! command -v cc >/dev/null 2>&1; then
     exit 1
 fi
 
-printf 'Building node and wallet (release)...\n'
-cargo build --release --locked -p node -p wallet "$@"
-printf 'Node and wallet built successfully.\n'
+printf 'Building node (release)...\n'
+cargo build --release --locked -p node "$@"
+printf 'Node built successfully.\n'

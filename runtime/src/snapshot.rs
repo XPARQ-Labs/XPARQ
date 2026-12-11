@@ -12,7 +12,7 @@ use kernel::{
 pub const SNAPSHOT_INTERVAL: u64 = 1_000;
 
 const SNAPSHOT_MAGIC: [u8; 8] = *b"XPQSNAP1";
-const SNAPSHOT_VERSION: u32 = 3;
+const SNAPSHOT_VERSION: u32 = 4;
 const CHECKSUM_SIZE: usize = 32;
 
 #[derive(BorshSerialize, BorshDeserialize)]
@@ -115,11 +115,11 @@ pub(crate) fn write(database: &Path, ledger: &Ledger) -> Result<(), String> {
         &bytes,
         &ledger.chain.chain_headers(),
     )?;
-    println!(
+    crate::node::log_info(format!(
         "snapshot: saved height={} tip={}",
         height.0,
         hex::encode(tip_hash.0)
-    );
+    ));
     Ok(())
 }
 
@@ -222,7 +222,9 @@ fn load_streamed_mode(
                 None
             };
             if allow_checkpoint && checkpoint.is_none() {
-                println!("snapshot: validation checkpoint unavailable; full replay required");
+                crate::node::log_info(
+                    "snapshot: validation checkpoint unavailable; full replay required",
+                );
                 return Ok(None);
             }
             let trusted = checkpoint.is_some();
@@ -292,7 +294,7 @@ fn load_streamed_mode(
             {
                 return Err("snapshot does not match canonical body history".into());
             }
-            println!(
+            crate::node::log_info(format!(
                 "snapshot: restore mode={} blocks={} pow_checks={} decode_ms={:.3} history_ms={:.3} pow_ms={:.3} supply_ms={:.3} registry_ms={:.3} root_ms={:.3} total_ms={:.3}",
                 if trusted {
                     "trusted-local"
@@ -308,16 +310,16 @@ fn load_streamed_mode(
                 metrics.registry.as_secs_f64() * 1000.0,
                 metrics.state_root.as_secs_f64() * 1000.0,
                 total_start.elapsed().as_secs_f64() * 1000.0,
-            );
+            ));
             Ok(Some((ledger, next_height)))
         })();
         match attempt {
             Ok(Some((ledger, next))) => {
-                println!(
+                crate::node::log_info(format!(
                     "snapshot: loaded height={} tip={}",
                     ledger.tip_height().unwrap().0,
                     hex::encode(ledger.tip_hash().unwrap().0)
-                );
+                ));
                 return Ok(Some((ledger, next)));
             }
             Ok(None) => {}
@@ -441,11 +443,11 @@ fn load_bytes(
     {
         return Err("legacy snapshot block log does not match the canonical chain".into());
     }
-    println!(
+    crate::node::log_info(format!(
         "snapshot: loaded height={} tip={}",
         height.0,
         hex::encode(tip_hash.0)
-    );
+    ));
     Ok(Some((ledger, index + 1)))
 }
 
@@ -476,6 +478,7 @@ mod tests {
                             .map_err(|error| error.to_string())?,
                         transactions: vec![],
                         activities: vec![],
+                        coin_creations: ledger.coin_creations_for_block(block).unwrap(),
                     },
                     &[],
                 )?;
@@ -536,6 +539,21 @@ mod tests {
         apply_genesis(&mut ledger, genesis.clone(), EXPECTED_GENESIS_HASH).unwrap();
 
         write(&directory, &ledger).unwrap();
+        let (_, bytes) = crate::storage::snapshots_descending(&directory)
+            .unwrap()
+            .remove(0);
+        let (payload, _) = bytes.split_at(bytes.len() - CHECKSUM_SIZE);
+        let mut old_layout: SnapshotPayload = canonical_decode(payload).unwrap();
+        old_layout.version = 3;
+        let mut old_layout_bytes = canonical_bytes(&old_layout).unwrap();
+        let old_layout_checksum = hash_bytes(&old_layout_bytes);
+        old_layout_bytes.extend_from_slice(&old_layout_checksum.0);
+        assert!(
+            load_bytes(0, &old_layout_bytes, &[genesis.clone()])
+                .unwrap_err()
+                .contains("format or genesis")
+        );
+
         let (loaded, next) = load(&directory, &[genesis]).unwrap().unwrap();
         assert_eq!(loaded, ledger);
         assert_eq!(next, 1);
@@ -608,11 +626,6 @@ mod tests {
                 },
                 state.programs(),
                 state.extensions(),
-                state.shielded(),
-                std::collections::BTreeMap::<
-                    kernel::monetary::asset::AssetContract,
-                    kernel::shielded::ShieldedPoolState,
-                >::new(),
             ))
             .unwrap(),
         )
@@ -666,9 +679,7 @@ mod tests {
                 vec![],
             )
             .unwrap();
-            let (state_root, weight) = ledger.preview_block_commitments(&block).unwrap();
-            block.set_state_root(state_root);
-            block.set_block_weight(weight);
+            ledger.prepare_block_commitments(&mut block).unwrap();
             assert!(
                 crate::miner::mine_range(
                     &mut block,

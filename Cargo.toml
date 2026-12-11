@@ -29,11 +29,10 @@ overflow-checks = true
 [workspace.dependencies]
 slh-dsa = { version = "=0.2.0-rc.5", path = "depend/slhdsa/slh-dsa", features = ["zeroize"] }
 shake = { version = "0.1.0", path = "depend/mldsa/shake", features = ["zeroize"] }
-argon2 = { version = "0.5.3", default-features = false, features = ["alloc"], path = "depend/argon2/argon2" }
+randomx-rs = { version = "=1.6.0", path = "depend/randomx/randomx-rs" }
 bip39 = "2.2"
 borsh = { version = "1.5", features = ["derive", "rc"], path = "depend/traits/borsh" }
 chacha20 = { version = "0.10.1", default-features = false, features = ["rng", "zeroize"], path = "depend/sqisign/chacha20-0.10.1" }
-chacha20poly1305 = { version = "0.10.1", default-features = false, features = ["alloc"], path = "depend/chacha20poly1305-0.10.1" }
 getrandom = { version = "0.4.3", default-features = false }
 fn-dsa = { version = "0.4.0", default-features = false, path = "depend/fn-dsa/fn-dsa" }
 rand_core_06 = { package = "rand_core", version = "0.6.4", features = ["getrandom"] }
@@ -51,14 +50,6 @@ rand_10 = { package = "rand", version = "0.10.2", features = ["sys_rng"], path =
 
 crypto = { version = "1.0.0", path = "crypto", default-features = false }
 kernel = { version = "1.0.0", path = "kernel", default-features = false }
-halo2_proofs = { version = "0.3.5", path = "depend/halo2_proofs-0.3.5", default-features = false, features = ["batch", "multicore"] }
-halo2_gadgets = { version = "0.5.0", path = "depend/halo2_gadgets-0.5.0", default-features = false }
-halo2_poseidon = { version = "0.1.0", path = "depend/halo2_poseidon-0.1.0" }
-pasta_curves = { version = "0.5.2", path = "depend/pasta_curves-0.5.2" }
-ff = { version = "0.13.1", path = "depend/ff-0.13.1" }
-group = { version = "0.13.0", path = "depend/group-0.13.0" }
-rand_core_halo2 = { package = "rand_core", version = "0.6.4", path = "depend/halo2-transitive/rand_core" }
-thiserror = { version = "2.0.21", path = "depend/halo2-transitive/thiserror" }
 
 [patch.crates-io]
 cfg-if = { path = "depend/utils/cfg-if" }
@@ -86,10 +77,7 @@ proc-macro2 = { path = "depend/proc-macro/proc-macro2" }
 quote = { path = "depend/proc-macro/quote" }
 rand = { path = "depend/sqisign/rand-0.10" }
 rand_core = { path = "depend/traits/rand_core" }
-rand08 = { package = "rand", version = "0.8.8", path = "depend/halo2-transitive/rand" }
 rand_core06 = { package = "rand_core", version = "0.6.4", path = "depend/halo2-transitive/rand_core" }
-thiserror2 = { package = "thiserror", version = "2.0.21", path = "depend/halo2-transitive/thiserror" }
-thiserror_impl2 = { package = "thiserror-impl", version = "2.0.21", path = "depend/halo2-transitive/thiserror-impl" }
 syn3 = { package = "syn", version = "3.0.10", path = "depend/halo2-transitive/syn" }
 signature = { path = "depend/traits/signature" }
 chacha20 = { path = "depend/sqisign/chacha20-0.10.1" }
@@ -114,17 +102,5 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.keccak]
 opt-level = 3
-[profile.dev.package.argon2]
-opt-level = 3
 [profile.dev.package.ml-dsa]
-opt-level = 3
-[profile.dev.package.halo2_proofs]
-opt-level = 3
-[profile.dev.package.halo2_gadgets]
-opt-level = 3
-[profile.dev.package.halo2_poseidon]
-opt-level = 3
-[profile.dev.package.pasta_curves]
-opt-level = 3
-[profile.dev.package.chacha20poly1305]
 opt-level = 3

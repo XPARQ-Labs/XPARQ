@@ -26,21 +26,6 @@ One monetary system program handles all monetary methods:
 | 2 | Create asset | Canonical Register payload |
 | 3 | Mint asset | Canonical Mint payload including asset contract |
 | 4 | Burn | Currency byte: 0 coin, 1 asset; then currency-specific data |
-| 5 | Shielded | Borsh v1 transaction envelope, bound to one `AssetContract` |
-
-Shielded v1 selects one asset per transaction. The canonical asset ID appears
-in the envelope and as a public proof input; it is also included in every note
-commitment. All action proofs in the bundle share that ID. A transaction cannot
-combine notes from different assets. Non-XPQ calls include a second, independent
-shielded XPQ proof whose withdrawal funds the exact miner fee and protocol burn.
-XPQ Shield consumes transparent inputs; XPQ Unshield creates transparent outputs.
-Private XPQ transfers and non-XPQ calls have no transparent XPQ inputs. Explorer responses may show the asset ID and
-other public transaction metadata, but never decrypted note contents.
-The 32-byte ID is split into two 128-bit little-endian limbs, each zero-padded
-to 32 bytes and decoded as a canonical Pallas base-field element. These limbs
-occupy public input rows 0 and 1 and follow the recipient coordinates in the
-Poseidon note-commitment input. Frozen vectors are in
-`kernel/tests/vectors/shielded_asset_id_v1.txt`.
 
 Coin transfer uses currency byte 0 with no additional data: its inputs, outputs
 and miner fee come exclusively from the signed payment. The historical empty
@@ -49,6 +34,14 @@ canonical payload after currency byte 1. Unknown currencies, malformed data and
 voluntary coin burn are rejected. Create and mint retain their asset-specific
 rules. Route 1 only decodes historical asset opcodes into the same implementation;
 it is not another installed application. Wallets emit route 0.
+
+Asset registration commits `decimals` to immutable metadata and the asset ID.
+The canonical Register fields are `name` (Borsh string), `decimals` (`u8`,
+`0..19`), `max_supply` and `initial_mint` (`u64` LE base units),
+`mint_authority` (Owner), and `nonce` (`u64` LE). Omitted wallet precision
+defaults to `0`; the serialized payload always includes the byte. Mint, transfer
+and burn do not change precision. Amounts and supply counters remain integer
+`u64` base units; formatting never changes canonical units.
 
 VM route 2, opcode 0 receives a deployed instance hash as payload; opcode 1 appends
 bounded application calldata. Monetary application execution lives in
@@ -105,8 +98,10 @@ state and archival burn.
 Deployment quote returns `program_id`, `required_protocol_burn`,
 `authorization_commitment`, next-block `height` and `tip_hash`. Quotes can become
 stale; submission revalidates against current mempool state. A state-growth quote
-is not a VM fuel quote. RPC monetary values use raw units; wallet amount inputs
-use 8 decimals.
+is not a VM fuel quote. RPC monetary values use raw integer units. Asset records,
+balances, account summaries and explorer operations expose the asset's permanent
+`decimals`; wallets use it to parse and format amounts. `program-register`
+accepts `--decimals 0..19`, defaulting to `0`. XPQ uses 8 decimals.
 
 Asset CLI commands cover register/mint/transfer/burn/consolidate/info/balance.
 `program-register` creates an asset; `program-deploy` deploys bytecode. Account
@@ -118,36 +113,32 @@ receive no XPQ. See [OpenAPI](openapi.json) for routes.
 
 ## Storage and compatibility
 
-Current chain spec version is **7**, storage schema **1**, and newly written
-snapshot version **3**. This is a reset: previous chain identities are rejected
+Current chain spec version is **13**, storage schema **2**, and newly written
+snapshot version **4**. This is a reset: previous chain identities are rejected
 without metadata migration. Use a fresh data directory. Snapshots must match
 chain identity, checksum, canonical log and state invariants; otherwise startup
 replays the compatible canonical history.
 
-The identity commits to shielded protocol v1, the pinned circuit verifying key,
-proof parameters, per-asset state format, and whether the build supports shielded
-verification. All supported node network features enable shielded. A kernel build
-without shielded has a distinct chain identity.
-
-See [shielded protocol and validation](SHIELDED.md).
+The per-asset `decimals` byte changes canonical metadata, asset IDs, registration
+payloads and snapshots containing assets. All peers, wallets and bytecode builders
+must use the same encoding. Previous asset state and transaction bytes require
+an explicit migration or fresh storage; they are not assigned a new precision
+implicitly.
 
 ## Verification status and remaining gates
 
-Current shielded validation is recorded in [Shielded](SHIELDED.md#validation).
-The chain-spec 7 identity, Phase 4 vectors, and genesis structure fixtures are
-reconciled. Proof-based lifecycle checks cover XPQ and assets, exact fee funding,
-malformed proofs, replay rejection, rollback and snapshot restoration. The wallet
-and runtime suites separately cover cache/reorg behavior, decoding, explorer
-metadata, quote limits and persistence. Historical October test reports predate
-this reset and should not be used as evidence for the current protocol.
+The current chain identity, Phase 4 vectors, and genesis structure fixtures are
+the protocol compatibility gates. Preserve accounting, replay, rollback and
+snapshot behavior across consensus changes. Historical test reports from older
+chain identities do not establish that current protocol fixtures pass.
 
 ```bash
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --offline
 cargo check --workspace --all-targets --offline
 cargo test --workspace --release --offline --locked
-cargo build -p node -p wallet --bins --offline
-cargo test -p wallet --test program_e2e --offline -- --ignored --test-threads=1
+cargo build -p node --offline
+cargo test -p node --test wallet_cli_e2e --offline -- --ignored --test-threads=1
 cargo test -p node --test network_e2e --offline program_lifecycle_gossips_across_three_nodes_and_rolls_back_on_reorg -- --nocapture
 ```
 
@@ -162,26 +153,52 @@ have one display/CLI/RPC format: exactly 64 hexadecimal characters. Public RPC
 owner objects have type `program` and a hex value. Legacy wallet-identity endpoints
 are removed; balance/history queries operate on ProgramId.
 
-Chain-spec version 7 and database schema 1 require an updated node and a new
+Chain-spec version 13 and database schema 2 require an updated node and a new
 compatible database. No existing-chain migration is provided.
 
 
-## Salted signature accounts
+## Signature account authorization
 
-Every `AccountAuthorization` encodes `salt: [u8;16]`, then the existing public-key
-and signature fields. The signature-policy v3 derives the signer directly from
-the 16-byte salt, scheme and key. The call,
-signer, payment and chain are already bound by the signed commitment, so changing
-salt or relabeling a signer cannot replay an authorization across accounts. The
-same proof layout applies to deploy authorization. Quote/submission APIs consume
-this updated canonical binary format. Authorization has no 32-byte salt mode.
-Salted authorization preserves the Owner layout.
+Every `AccountAuthorization` encodes only the public-key and signature fields,
+without an account salt. Signature-policy v4 derives the signer from the scheme
+and full canonical public key. The signed commitment binds the call, signer,
+payment and chain; relabeling the signer cannot replay an authorization across
+accounts. The same proof layout applies to deploy authorization and the
+quote/submission APIs. The Owner layout is unchanged, but old salted proofs and
+serialized transactions are incompatible. Wallet file version 3 stores one
+ProgramId without salts; legacy files require explicit mnemonic restoration to
+a new wallet path. This does not recover old account IDs or transfer old funds,
+and no automatic wallet or database migration is provided.
 
-## Full-width share identifiers
+## Sequential share identifiers
 
-CoinShare and asset Share use full domain-separated SHA3-256 outputs: 32 bytes
-in canonical encoding and 64 hexadecimal characters in CLI/RPC/explorer output.
-The old 16-byte ID encoding is rejected. Canonical coin UTXO state weight is
-73 bytes (32-byte ID, 8-byte amount, 1-byte Owner tag and 32-byte ProgramId).
-State-growth burn automatically uses this weight; archival burn measures the
-updated transaction bytes. Database schema 1 rejects incompatible old storage.
+Chain-spec 13 uses two independent global `u64` sequences: `CoinShare` for XPQ
+and `Share` for all native asset contracts. Both start at 1. Every created output
+consumes the next number in its namespace, regardless of owner; spending never
+recycles a number within a continuing chain. Coin ID 1 and asset share ID 1 are
+distinct typed identifiers. IDs encode as 8-byte little-endian integers and use
+canonical unsigned decimal strings in CLI, RPC and explorer responses. Program,
+asset-contract, transaction and block hashes remain full-width.
+
+The counters are committed into ledger state and block headers, survive snapshot
+restoration, and return to their previous values on rollback. Allocation follows
+execution order, including VM outputs, payment outputs, miner fees and finally
+block emission. Overflow rejects the transition atomically.
+
+Every coin payment includes a signed 32-byte `anchor` block hash. Admission
+requires that anchor to remain on the active chain and that all explicitly named
+coin and asset input IDs already existed at the anchor's counter boundary. An
+anchor removed by reorg invalidates the transaction. Direct spending of pending
+or same-block outputs is rejected; confirm an output before building a dependent
+transaction. Wallet commands fetch an anchor before input selection and include
+it in fee calculation and signing.
+
+Canonical coin UTXO state weight is 49 bytes (8-byte ID, 8-byte amount, 1-byte
+Owner tag and 32-byte ProgramId). Block counters and transaction anchors count
+toward archival burn. Database schema 2 rejects incompatible old storage. Use a
+fresh data directory; no historical ID/database migration is provided.
+
+The runtime derives coin origins from execution creation receipts, including VM
+outputs, and archives receipts before pruning rollback journals. Missing derived
+receipts can be rebuilt by canonical replay. Index IDs are never guessed from
+transaction output counts.

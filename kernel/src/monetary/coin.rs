@@ -1,6 +1,10 @@
 use borsh::{BorshDeserialize, BorshSerialize};
-use crypto::{HASH_SIZE, Hash, HashDomain, HashParseError, ProgramId, domain};
-use std::{fmt, str::FromStr};
+use crypto::{HASH_SIZE, Hash, HashParseError, ProgramId};
+use std::{
+    fmt,
+    ops::{Add, Sub},
+    str::FromStr,
+};
 
 pub const DECIMALS: u8 = 8;
 
@@ -47,6 +51,84 @@ impl Zeno {
             Some(zeno) => Some(Self(zeno)),
             None => None,
         }
+    }
+}
+
+/// Signed temporary total of coin amounts used for accounting checks.
+///
+/// Individual coins and stored balances remain [`Zeno`] values and cannot be
+/// negative. A negative `CoinSum` represents a temporary deficit, such as
+/// inputs being smaller than outputs. Transaction totals are bounded by
+/// [`crate::program::vm_app::MAX_ACTIONS`], so their sums fit in `i128`.
+/// These helpers and operators use ordinary `i128` arithmetic; callers that
+/// compose arbitrary totals must keep every intermediate result representable.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct CoinSum(i128);
+
+impl CoinSum {
+    /// Zero.
+    pub const ZERO: Self = Self(0);
+
+    /// Whether the total is exactly zero.
+    pub const fn is_balanced(self) -> bool {
+        self.0 == 0
+    }
+
+    /// The raw signed total.
+    pub const fn raw(self) -> i128 {
+        self.0
+    }
+
+    /// Sum coin amounts into a signed total.
+    #[allow(clippy::arithmetic_side_effects)] // bounded transaction totals fit in i128
+    pub fn sum(amounts: impl IntoIterator<Item = Zeno>) -> Self {
+        amounts
+            .into_iter()
+            .fold(Self::ZERO, |total, amount| total + amount)
+    }
+
+    /// `self - other`.
+    #[allow(clippy::arithmetic_side_effects)] // caller keeps intermediate totals in range
+    #[must_use]
+    pub const fn minus_sum(self, other: Self) -> Self {
+        Self(self.0 - other.0)
+    }
+
+    /// `self - amount`.
+    #[allow(clippy::arithmetic_side_effects)] // caller keeps intermediate totals in range
+    #[must_use]
+    pub fn minus(self, amount: Zeno) -> Self {
+        self - amount
+    }
+
+    /// `self + amount`.
+    #[allow(clippy::arithmetic_side_effects)] // caller keeps intermediate totals in range
+    #[must_use]
+    pub fn plus(self, amount: Zeno) -> Self {
+        self + amount
+    }
+
+    /// Converts to `i64` when representable.
+    pub fn to_i64(self) -> Option<i64> {
+        i64::try_from(self.0).ok()
+    }
+}
+
+#[allow(clippy::arithmetic_side_effects)] // see CoinSum's type-level documentation
+impl Add<Zeno> for CoinSum {
+    type Output = Self;
+
+    fn add(self, rhs: Zeno) -> Self {
+        Self(self.0 + i128::from(rhs.0))
+    }
+}
+
+#[allow(clippy::arithmetic_side_effects)] // see CoinSum's type-level documentation
+impl Sub<Zeno> for CoinSum {
+    type Output = Self;
+
+    fn sub(self, rhs: Zeno) -> Self {
+        Self(self.0 - i128::from(rhs.0))
     }
 }
 
@@ -116,90 +198,42 @@ impl FromStr for CoinContract {
     }
 }
 
-/// Unique identifier of one concrete XPQ share / UTXO.
-///
-/// Derived using the full domain-separated SHA3-256 hash.
+/// Sequential identifier of one XPQ UTXO in the canonical coin namespace.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, BorshSerialize, BorshDeserialize,
 )]
-pub struct CoinShare(Hash);
+pub struct CoinShare(u64);
 
 impl CoinShare {
-    pub const SIZE: usize = HASH_SIZE;
+    pub const SIZE: usize = 8;
     pub const ZENO_PER_COIN: u64 = 10u64.pow(DECIMALS as u32);
 
-    /// Derive an XPQ share created by protocol emission.
-    ///
-    /// CoinShare = H(
-    ///     XPQ CoinContract
-    ///     || emission origin
-    /// )
-    pub fn from_emission(origin: &[u8; HASH_SIZE]) -> Self {
-        let contract = CoinContract::derive();
-
-        let mut bytes = [0_u8; HASH_SIZE + HASH_SIZE];
-
-        bytes[..HASH_SIZE].copy_from_slice(contract.as_bytes());
-        bytes[HASH_SIZE..].copy_from_slice(origin);
-
-        Self(domain(HashDomain::Emission, &bytes))
+    pub const fn new(sequence: u64) -> Self {
+        Self(sequence)
     }
 
-    /// Derive an XPQ share created by a program call output.
-    ///
-    /// CoinShare = H(
-    ///     XPQ CoinContract
-    ///     || CoinTransitionCommitment
-    ///     || output index
-    /// )
-    pub fn from_output(commitment: &[u8; HASH_SIZE], index: u32) -> Self {
-        let contract = CoinContract::derive();
-
-        let mut bytes = [0_u8; HASH_SIZE + HASH_SIZE + 4];
-
-        bytes[..HASH_SIZE].copy_from_slice(contract.as_bytes());
-
-        bytes[HASH_SIZE..HASH_SIZE + HASH_SIZE].copy_from_slice(commitment);
-
-        bytes[HASH_SIZE + HASH_SIZE..].copy_from_slice(&index.to_le_bytes());
-
-        Self(domain(HashDomain::Output, &bytes))
+    pub const fn from_sequence(sequence: u64) -> Self {
+        Self(sequence)
     }
 
-    pub const fn from_hash(hash: Hash) -> Self {
-        Self(hash)
-    }
-
-    pub const fn from_bytes(bytes: [u8; HASH_SIZE]) -> Self {
-        Self(Hash::from_bytes(bytes))
-    }
-
-    pub const fn as_hash(&self) -> &Hash {
-        &self.0
-    }
-
-    pub const fn into_hash(self) -> Hash {
+    pub const fn sequence(self) -> u64 {
         self.0
     }
 
-    pub const fn as_bytes(&self) -> &[u8; HASH_SIZE] {
-        self.0.as_bytes()
+    pub const fn as_u64(self) -> u64 {
+        self.0
     }
 
-    pub const fn into_bytes(self) -> [u8; HASH_SIZE] {
-        self.0.into_bytes()
+    pub const fn from_bytes(bytes: [u8; Self::SIZE]) -> Self {
+        Self(u64::from_le_bytes(bytes))
     }
-}
 
-impl From<Hash> for CoinShare {
-    fn from(hash: Hash) -> Self {
-        Self(hash)
+    pub const fn into_bytes(self) -> [u8; Self::SIZE] {
+        self.0.to_le_bytes()
     }
-}
 
-impl From<CoinShare> for Hash {
-    fn from(share: CoinShare) -> Self {
-        share.0
+    pub const fn to_le_bytes(self) -> [u8; Self::SIZE] {
+        self.0.to_le_bytes()
     }
 }
 
@@ -210,12 +244,32 @@ impl fmt::Display for CoinShare {
 }
 
 impl FromStr for CoinShare {
-    type Err = HashParseError;
+    type Err = CoinShareParseError;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
-        value.parse::<Hash>().map(Self)
+        if value.is_empty()
+            || (value.len() > 1 && value.starts_with('0'))
+            || !value.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            return Err(CoinShareParseError);
+        }
+        value
+            .parse::<u64>()
+            .map(Self)
+            .map_err(|_| CoinShareParseError)
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CoinShareParseError;
+
+impl fmt::Display for CoinShareParseError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("coin share ID must be a canonical decimal u64")
+    }
+}
+
+impl std::error::Error for CoinShareParseError {}
 
 #[cfg(test)]
 mod tests {
@@ -232,49 +286,76 @@ mod tests {
     }
 
     #[test]
-    fn coin_share_is_32_bytes() {
-        let share = CoinShare::from_bytes([0xab; HASH_SIZE]);
-        let encoded = "ab".repeat(HASH_SIZE);
-
-        assert_eq!(share.to_string(), encoded);
-        assert_eq!(encoded.parse::<CoinShare>(), Ok(share));
-        assert_eq!(core::mem::size_of::<CoinShare>(), 32);
-        assert_eq!(crypto::canonical_bytes(&share).unwrap().len(), 32);
-        assert!("ab".repeat(16).parse::<CoinShare>().is_err());
-        assert!(crypto::canonical_decode::<CoinShare>(&[0xab; 16]).is_err());
-        let mut different = share.into_bytes();
-        different[31] ^= 1;
-        assert_ne!(share, CoinShare::from_bytes(different));
-        assert!(format!("XPQ:{encoded}").parse::<CoinShare>().is_err());
+    fn coin_share_has_eight_byte_encoding_and_canonical_decimal_text() {
+        for sequence in [0, 1, 255, u64::MAX] {
+            let share = CoinShare::from_sequence(sequence);
+            assert_eq!(share.to_string(), sequence.to_string());
+            assert_eq!(share.to_string().parse::<CoinShare>(), Ok(share));
+            assert_eq!(share.sequence(), sequence);
+            assert_eq!(CoinShare::from_bytes(share.into_bytes()), share);
+            assert_eq!(
+                crypto::canonical_bytes(&share).unwrap(),
+                sequence.to_le_bytes()
+            );
+        }
+        assert_eq!(core::mem::size_of::<CoinShare>(), 8);
+        for value in [
+            "",
+            "00",
+            "01",
+            "+1",
+            "-1",
+            " 1",
+            "1 ",
+            "0x1",
+            "١",
+            "18446744073709551616",
+        ] {
+            assert!(value.parse::<CoinShare>().is_err(), "accepted {value:?}");
+        }
+        assert!(crypto::canonical_decode::<CoinShare>(&[0xab; 32]).is_err());
     }
 }
 
-#[test]
-fn coin_share_derivation_is_deterministic() {
-    let origin = [0x11; HASH_SIZE];
+#[cfg(test)]
+mod sum_tests {
+    use super::*;
 
-    let a = CoinShare::from_emission(&origin);
-    let b = CoinShare::from_emission(&origin);
+    fn coin(raw: u64) -> Zeno {
+        Zeno::from_zeno(raw)
+    }
 
-    assert_eq!(a, b);
-}
+    #[test]
+    fn coin_sum_can_be_negative_and_balanced() {
+        let deficit = CoinSum::ZERO - coin(7);
+        assert_eq!(deficit.raw(), -7);
+        assert_eq!(deficit.to_i64(), Some(-7));
+        assert!(!deficit.is_balanced());
 
-#[test]
-fn different_emission_origins_create_different_shares() {
-    let a = CoinShare::from_emission(&[0x11; HASH_SIZE]);
-    let b = CoinShare::from_emission(&[0x22; HASH_SIZE]);
+        let balanced = deficit + coin(7);
+        assert!(balanced.is_balanced());
+        assert_eq!(balanced, CoinSum::ZERO);
+    }
 
-    assert_ne!(a, b);
-}
+    #[test]
+    fn coin_sum_helpers_match_amount_operators() {
+        let total = CoinSum::sum([coin(1), coin(2), coin(3)]);
+        assert_eq!(total, CoinSum::ZERO + coin(1) + coin(2) + coin(3));
+        assert_eq!(total.plus(coin(4)), total + coin(4));
+        assert_eq!(total.minus(coin(6)), CoinSum::ZERO);
+        assert_eq!(total.minus_sum(CoinSum::sum([coin(6)])), CoinSum::ZERO);
+    }
 
-#[test]
-fn different_output_indexes_create_different_shares() {
-    let commitment = [0x33; HASH_SIZE];
-
-    let a = CoinShare::from_output(&commitment, 0);
-    let b = CoinShare::from_output(&commitment, 1);
-
-    assert_ne!(a, b);
+    #[test]
+    fn maximum_transaction_amounts_fit_in_coin_sum() {
+        let total = CoinSum::sum([Zeno::from_zeno(u64::MAX); crate::program::vm_app::MAX_ACTIONS]);
+        assert_eq!(
+            total.raw(),
+            i128::from(u64::MAX) * crate::program::vm_app::MAX_ACTIONS as i128
+        );
+        assert_eq!(total.minus_sum(total), CoinSum::ZERO);
+        assert_eq!(total.to_i64(), None);
+    }
 }
 
 #[derive(BorshSerialize, BorshDeserialize, Clone, Debug, PartialEq, Eq)]
@@ -296,21 +377,4 @@ impl CoinOutput {
             amount,
         }
     }
-}
-
-#[test]
-fn coin_shares_use_full_domain_hashes() {
-    let origin = [0x11; HASH_SIZE];
-    let mut emission = CoinContract::derive().as_bytes().to_vec();
-    emission.extend_from_slice(&origin);
-    assert_eq!(
-        CoinShare::from_emission(&origin).into_hash(),
-        domain(HashDomain::Emission, &emission)
-    );
-    let mut output = emission;
-    output.extend_from_slice(&7u32.to_le_bytes());
-    assert_eq!(
-        CoinShare::from_output(&origin, 7).into_hash(),
-        domain(HashDomain::Output, &output)
-    );
 }

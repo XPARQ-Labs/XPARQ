@@ -141,12 +141,11 @@ mod tests {
             },
             payment: CoinTransition::coin(
                 owner,
-                vec![CoinShare::from_bytes([0x11; crypto::HASH_SIZE])],
+                vec![CoinShare::from_sequence(0x11)],
                 vec![CoinOutput::new(owner, Zeno::ONE)],
             )
             .unwrap(),
             authorization: AccountAuthorization {
-                salt: [0; 16],
                 public_key,
                 signature: seed.sign(b"xparq-operation-test"),
             },
@@ -159,11 +158,7 @@ mod tests {
             unreachable!()
         };
         let input_ids = (0..inputs)
-            .map(|index| {
-                let mut id = [0; crypto::HASH_SIZE];
-                id[..8].copy_from_slice(&(index as u64).to_le_bytes());
-                CoinShare::from_bytes(id)
-            })
+            .map(|index| CoinShare::from_sequence(index as u64 + 1))
             .collect();
         let call = BlockOperation::ProgramCall(Box::new(AuthorizedProgramInvocation {
             signer: signed.deploy.owner,

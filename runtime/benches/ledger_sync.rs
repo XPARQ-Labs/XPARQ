@@ -50,7 +50,7 @@ impl Drop for OwnedDatabase {
     }
 }
 
-fn stored(block: &Block) -> storage::StoredCanonicalBlock {
+fn stored(ledger: &Ledger, block: &Block) -> storage::StoredCanonicalBlock {
     let mut transactions = Vec::new();
     let mut activities = BTreeSet::new();
     if let Some(emission) = block.emission() {
@@ -76,6 +76,7 @@ fn stored(block: &Block) -> storage::StoredCanonicalBlock {
         hash: block.hash().unwrap().into_bytes(),
         bytes: block.to_bytes().unwrap(),
         transactions,
+        coin_creations: ledger.coin_creations_for_block(block).unwrap(),
         activities: activities
             .into_iter()
             .map(
@@ -110,11 +111,14 @@ fn main() {
     let owner = program_id_from_public_key(&key.public_key()).unwrap();
     let mut memory_buffer = new_pow_memory();
     let mut writes = Vec::new();
-    let genesis = stored(ledger.chain.block(&kernel::common::Height(0)).unwrap());
+    let genesis = stored(
+        &ledger,
+        ledger.chain.block(&kernel::common::Height(0)).unwrap(),
+    );
     storage::append_block_and_replace_mempool(&database.0, &genesis, &[]).unwrap();
     let block = chain::candidate(&ledger, owner, vec![]);
     apply_block_with_pow_memory(&mut ledger, block.clone(), &mut memory_buffer).unwrap();
-    let record = stored(&block);
+    let record = stored(&ledger, &block);
     storage::append_block_and_replace_mempool(&database.0, &record, &[]).unwrap();
     println!(
         "# fixture: creating >= {} live UTXOs then {} additional valid blocks",
@@ -135,11 +139,12 @@ fn main() {
             coin.amount.as_zeno(),
             &vec![owner; outputs],
             context,
+            ledger.tip_hash().unwrap(),
             false,
         );
         let block = chain::candidate(&ledger, owner, vec![operation]);
         apply_block_with_pow_memory(&mut ledger, block.clone(), &mut memory_buffer).unwrap();
-        let record = stored(&block);
+        let record = stored(&ledger, &block);
         let (_, ms) =
             timed(|| storage::append_block_and_replace_mempool(&database.0, &record, &[]).unwrap());
         writes.push(ms);
@@ -149,7 +154,7 @@ fn main() {
     for i in 0..config.blocks {
         let block = chain::candidate(&ledger, owner, vec![]);
         apply_block_with_pow_memory(&mut ledger, block.clone(), &mut memory_buffer).unwrap();
-        let record = stored(&block);
+        let record = stored(&ledger, &block);
         let (_, ms) =
             timed(|| storage::append_block_and_replace_mempool(&database.0, &record, &[]).unwrap());
         writes.push(ms);

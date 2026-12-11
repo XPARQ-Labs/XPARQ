@@ -77,7 +77,12 @@ devkit/target/debug/xparq-devkit assemble devkit/examples/asset-transfer.xpa \
 Replace HEX64 with actual IDs. This example transfers existing shares owned by
 the deployed program; fund it first. It neither creates an asset nor mints shares.
 Amounts are raw units, not decimal XPQ/asset strings. Compilation embeds the
-parameters in immutable bytecode. See [examples](examples/README.md).
+parameters in immutable bytecode. Assets default to `decimals = 0`; their
+permanent creation precision determines how these integer units display. With
+`decimals = 2`, 125 raw units represent 1.25 assets. XPVM `asset.register`
+uses the [canonical registration request](../docs/XPVM.md#program-owned-asset-registration-and-minting-v3),
+including the `u8` precision byte after the name; asset amounts in Borsh
+requests are `u64`. See [examples](examples/README.md).
 
 ## Interactive local development
 
@@ -109,10 +114,14 @@ and submission paths. `call` also accepts `--data HEX` and `--deposit XPQ_AMOUNT
 For advanced workflows, invoke `devkit/target/debug/wallet` directly.
 
 ProgramId is a 32-byte account/deployed-program identity. Monetary route 0 and VM
-route 2 are dispatcher numbers, not owner IDs. Coin and asset Share IDs are also
-32 bytes. Current compatibility is chain-spec 3, database schema 1, snapshot 3
-and wallet file 2. Storage from chain-spec 2 migrates metadata in place; its old
-snapshots cause one replay from the retained block history.
+route 2 are dispatcher numbers, not owner IDs. Coin and asset Share IDs use
+separate global `u64` sequences, encoded in 8 bytes with decimal text. Current
+compatibility is chain-spec 13, database schema 2, snapshot 4
+and wallet file 3. Signature accounts derive one ProgramId per mnemonic and
+scheme without an account salt. Earlier account IDs and transaction/proof
+encodings are incompatible. Use fresh node storage and restore legacy signing
+material into a new wallet path; there is no automatic wallet or database
+migration, and recovery does not transfer old funds or recreate old IDs.
 
 ## Verification
 

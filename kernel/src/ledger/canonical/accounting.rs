@@ -1,21 +1,19 @@
 //! Coin and asset supply audits and block burn accounting.
 
 use super::LedgerError;
-use crate::{ledger::LedgerState, monetary::coin::Zeno, program::CoinTransition};
+use crate::{
+    consensus::MAX_LIVE_COIN_SUPPLY, ledger::LedgerState, monetary::coin::Zeno,
+    program::CoinTransition,
+};
 use std::collections::BTreeMap;
 
 pub(super) fn coin_utxo_total(state: &LedgerState) -> Result<Zeno, LedgerError> {
-    state
-        .utxos
-        .total_value()
-        .checked_add(state.shielded.pool_balance())
-        .ok_or(LedgerError::SupplyOverflow)
+    Ok(state.utxos.total_value())
 }
 
 pub(super) fn expected_coin_burn(
     state: &LedgerState,
     intent: &CoinTransition,
-    shielded_delta: i128,
 ) -> Result<Zeno, LedgerError> {
     let (inputs, outputs) = intent
         .coin_parts()
@@ -40,26 +38,8 @@ pub(super) fn expected_coin_burn(
                 .ok_or(LedgerError::SupplyOverflow)
         })?;
 
-    let (unshielded, shielded) = if shielded_delta < 0 {
-        (
-            Zeno::from_zeno(
-                u64::try_from(shielded_delta.unsigned_abs())
-                    .map_err(|_| LedgerError::SupplyOverflow)?,
-            ),
-            Zeno::ZERO,
-        )
-    } else {
-        (
-            Zeno::ZERO,
-            Zeno::from_zeno(
-                u64::try_from(shielded_delta).map_err(|_| LedgerError::SupplyOverflow)?,
-            ),
-        )
-    };
     input_total
-        .checked_add(unshielded)
-        .and_then(|amount| amount.checked_sub(output_total))
-        .and_then(|amount| amount.checked_sub(shielded))
+        .checked_sub(output_total)
         .ok_or(LedgerError::BlockAccountingMismatch)
 }
 
@@ -98,16 +78,17 @@ impl LedgerState {
 
     fn validate_supply_with_asset_cache(&self, allow_cached: bool) -> Result<(), LedgerError> {
         let coin_total = self.utxos.total_value();
-        let accounted = coin_total
-            .checked_add(self.shielded.pool_balance())
-            .ok_or(LedgerError::SupplyOverflow)?;
-        if self.coin.supply() != Some(accounted) || self.utxos.is_empty() != coin_total.is_zero() {
+        if self
+            .coin
+            .supply()
+            .is_some_and(|supply| supply > MAX_LIVE_COIN_SUPPLY)
+        {
+            return Err(LedgerError::LiveSupplyCapExceeded);
+        }
+        if self.coin.supply() != Some(coin_total) || self.utxos.is_empty() != coin_total.is_zero() {
             return Err(LedgerError::CoinSupplyMismatch);
         }
-        if allow_cached
-            && self.shielded_assets.is_empty()
-            && let Some(result) = self.extensions.assets.validate_incremental_supply()
-        {
+        if allow_cached && let Some(result) = self.extensions.assets.validate_incremental_supply() {
             return result;
         }
         self.audit_asset_supply()
@@ -116,6 +97,9 @@ impl LedgerState {
     /// Scan all asset records and shares independently of previous successful audits.
     pub fn audit_asset_supply(&self) -> Result<(), LedgerError> {
         let assets = &self.extensions.assets;
+        if !assets.valid_share_sequence() {
+            return Err(LedgerError::InvalidAssetState);
+        }
 
         let mut totals = BTreeMap::new();
 
@@ -136,20 +120,6 @@ impl LedgerState {
                 .ok_or(LedgerError::SupplyOverflow)?;
         }
 
-        for (asset, pool) in &self.shielded_assets {
-            if pool.asset() != Some(*asset) {
-                return Err(LedgerError::InvalidAssetState);
-            }
-            let total = totals
-                .entry(*asset)
-                .or_insert(crate::monetary::asset::Unit::ZERO);
-            *total = total
-                .checked_add(crate::monetary::asset::Unit::from_units(
-                    pool.pool_balance().as_zeno(),
-                ))
-                .ok_or(LedgerError::SupplyOverflow)?;
-        }
-
         for (asset, record) in assets.records().iter() {
             record
                 .metadata
@@ -167,13 +137,7 @@ impl LedgerState {
             }
         }
 
-        // AssetState's incremental cache tracks transparent shares only. A
-        // combined transparent + shielded total cannot be reused after the last
-        // pool is removed by rollback: restoring its shares would count them a
-        // second time. Shielded states already take the full-audit path above.
-        if self.shielded_assets.is_empty() {
-            assets.remember_valid_supply(totals);
-        }
+        assets.remember_valid_supply(totals);
         Ok(())
     }
 
@@ -194,10 +158,7 @@ impl LedgerState {
                     .ok_or(LedgerError::SupplyOverflow)
             })?;
 
-        let accounted = actual
-            .checked_add(self.shielded.pool_balance())
-            .ok_or(LedgerError::SupplyOverflow)?;
-        if actual != self.utxos.total_value() || self.coin.supply() != Some(accounted) {
+        if actual != self.utxos.total_value() || self.coin.supply() != Some(actual) {
             return Err(LedgerError::CoinSupplyMismatch);
         }
 

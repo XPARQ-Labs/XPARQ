@@ -9,7 +9,7 @@ pub const WBDA_LOW_UTILIZATION_PPM: u64 = 800_000;
 pub const WBDA_HIGH_UTILIZATION_PPM: u64 = 1_200_000;
 pub const WBDA_HARDER_PERCENT: u32 = 80;
 pub const WBDA_EASIER_PERCENT: u32 = 120;
-pub const DIFFICULTY_ALGORITHM: &str = "argon2id-wbda-algorithm";
+pub const DIFFICULTY_ALGORITHM: &str = "xparq-wbda-v1";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WbdaAdjustment {

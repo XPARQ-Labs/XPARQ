@@ -45,7 +45,7 @@ impl AssetState {
                 }))));
             return Err(error);
         }
-        // Preserve the historical journal encoding: sorted keys, changed values only.
+        // Keep sorted keys and only changed map entries; the allocator is restored separately.
         journal
             .records
             .retain(|(key, previous)| self.records.get(key) != previous.as_ref());
@@ -65,11 +65,12 @@ impl AssetState {
     ) -> Result<(), AssetError> {
         match call {
             AssetCall::Register(call) => {
-                let metadata = Metadata::new(
+                let metadata = Metadata::with_decimals(
                     call.name.clone(),
                     call.max_supply,
                     context.actor,
                     call.mint_authority,
+                    call.decimals,
                 )?;
 
                 if call.initial_mint.is_zero() || call.initial_mint > call.max_supply {
@@ -82,13 +83,7 @@ impl AssetState {
                     return Err(AssetError::AssetAlreadyExists);
                 }
 
-                self.insert_share(
-                    asset,
-                    context.commitment,
-                    0,
-                    call.initial_mint,
-                    context.actor,
-                )?;
+                self.insert_share(asset, call.initial_mint, context.actor)?;
 
                 self.records.insert(
                     asset,
@@ -149,13 +144,7 @@ impl AssetState {
                     return Err(AssetError::SupplyOverflow);
                 }
 
-                self.insert_share(
-                    call.asset,
-                    context.commitment,
-                    0,
-                    call.amount,
-                    call.recipient,
-                )?;
+                self.insert_share(call.asset, call.amount, call.recipient)?;
 
                 let record = self
                     .records
@@ -202,14 +191,8 @@ impl AssetState {
                     self.remove_share(input);
                 }
 
-                for (index, output) in call.outputs.iter().enumerate() {
-                    self.insert_share(
-                        call.asset,
-                        context.commitment,
-                        index,
-                        output.amount,
-                        output.recipient,
-                    )?;
+                for output in &call.outputs {
+                    self.insert_share(call.asset, output.amount, output.recipient)?;
                 }
             }
 
@@ -251,13 +234,7 @@ impl AssetState {
                 }
 
                 if !call.output.is_zero() {
-                    self.insert_share(
-                        call.asset,
-                        context.commitment,
-                        0,
-                        call.output,
-                        context.actor,
-                    )?;
+                    self.insert_share(call.asset, call.output, context.actor)?;
                 }
 
                 let record = self

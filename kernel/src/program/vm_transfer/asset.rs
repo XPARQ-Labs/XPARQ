@@ -8,7 +8,7 @@ use crate::{
     ledger::{LedgerState, StateError},
     monetary::asset::{AssetOutput, Metadata, Unit},
     program::{
-        AuthorizationCommitment, ProgramId,
+        ProgramId,
         application::ApplicationExecutor,
         system::asset_program::type_::{AssetCall, Mint, Register, Transfer},
         vm::{ExecutionResult, MintAssetTarget},
@@ -20,16 +20,20 @@ pub(super) fn settle(
     state: &mut LedgerState,
     id: ProgramId,
     result: &ExecutionResult,
-    commitment: AuthorizationCommitment,
     applications: &dyn ApplicationExecutor,
-    origin: [u8; crypto::HASH_SIZE],
 ) -> Result<Option<AssetJournal>, StateError> {
     let actor = Owner::Program(id);
     let mut asset_journal: Option<AssetJournal> = None;
     let mut registered_asset = None;
     if let Some(request) = &result.asset_register {
-        let metadata = Metadata::new(request.name.clone(), request.max_supply, actor, actor)
-            .map_err(|_| StateError::InvalidTransition)?;
+        let metadata = Metadata::with_decimals(
+            request.name.clone(),
+            request.max_supply,
+            actor,
+            actor,
+            request.decimals,
+        )
+        .map_err(|_| StateError::InvalidTransition)?;
         let asset = crate::monetary::asset::AssetContract::derive(&metadata, request.nonce)
             .map_err(|_| StateError::InvalidTransition)?;
         registered_asset = Some(asset);
@@ -42,15 +46,13 @@ pub(super) fn settle(
                     &mut state.extensions.assets,
                     &AssetCall::Register(Register {
                         name: request.name.clone(),
+                        decimals: request.decimals,
                         max_supply: request.max_supply,
                         initial_mint: request.initial_mint,
                         mint_authority: actor,
                         nonce: request.nonce,
                     }),
-                    ExecutionContext {
-                        actor,
-                        commitment: issuance_origin(id, commitment, 0x08)?,
-                    },
+                    ExecutionContext { actor },
                 )
                 .map_err(|_| StateError::InvalidTransition)?;
                 asset_journal = Some(journal);
@@ -81,10 +83,7 @@ pub(super) fn settle(
                 amount: request.amount,
                 nonce,
             }),
-            ExecutionContext {
-                actor,
-                commitment: issuance_origin(id, commitment, 0x09)?,
-            },
+            ExecutionContext { actor },
         )
         .map_err(|_| StateError::InvalidTransition)?;
         asset_journal = Some(match asset_journal {
@@ -126,10 +125,7 @@ pub(super) fn settle(
                     inputs,
                     outputs,
                 }),
-                ExecutionContext {
-                    actor,
-                    commitment: origin,
-                },
+                ExecutionContext { actor },
             )
             .map_err(|_| StateError::InvalidTransition)?,
         )
@@ -143,14 +139,4 @@ pub(super) fn settle(
         });
     }
     Ok(asset_journal)
-}
-
-fn issuance_origin(
-    id: ProgramId,
-    commitment: AuthorizationCommitment,
-    opcode: u8,
-) -> Result<[u8; crypto::HASH_SIZE], StateError> {
-    let bytes = crypto::canonical_bytes(&(b"xparq:vm-asset:v3", id, commitment, opcode))
-        .map_err(|_| StateError::InvalidTransition)?;
-    Ok(crypto::domain(crypto::HashDomain::AssetIntent, &bytes).into_bytes())
 }

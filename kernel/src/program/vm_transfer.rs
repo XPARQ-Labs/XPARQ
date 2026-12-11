@@ -36,16 +36,13 @@ pub(crate) fn settle_with_inputs(
     state: &mut LedgerState,
     id: ProgramId,
     result: &ExecutionResult,
-    commitment: AuthorizationCommitment,
+    _commitment: AuthorizationCommitment,
     applications: &dyn ApplicationExecutor,
     selected: Option<&[CoinShare]>,
 ) -> Result<(CoinRollbackJournal, Option<AssetJournal>), StateError> {
     let actor = Owner::Program(id);
-    let bytes = crypto::canonical_bytes(&(b"xparq:vm-transfer:v2", id, commitment))
-        .map_err(|_| StateError::InvalidTransition)?;
-    let origin = crypto::domain(crypto::HashDomain::AssetIntent, &bytes).into_bytes();
-    let coin = coin::settle(state, actor, result, origin, selected)?;
-    let asset = asset::settle(state, id, result, commitment, applications, origin)?;
+    let coin = coin::settle(state, actor, result, selected)?;
+    let asset = asset::settle(state, id, result, applications)?;
     Ok((coin, asset))
 }
 

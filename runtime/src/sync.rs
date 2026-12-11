@@ -3,7 +3,7 @@ use std::{error::Error, fmt};
 use borsh::{BorshDeserialize, BorshSerialize};
 use kernel::{consensus::HeaderAtHeight, crypto::canonical_decode};
 
-/// Keep verified-header batches small enough that Argon2id validation finishes
+/// Bound the amount of RandomX verification work in one header batch
 /// before the peer session read timeout and naturally provides regular
 /// request/response progress on long catch-up sessions.
 pub const MAX_HEADER_CHAIN_CHUNK_HEADERS: usize = 32;

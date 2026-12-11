@@ -54,6 +54,7 @@ impl AssetJournal {
             shares.entry(key).or_insert(previous);
         }
         Self {
+            previous_next_share_id: self.previous_next_share_id,
             records: records.into_iter().collect(),
             shares: shares.into_iter().collect(),
         }
@@ -70,11 +71,12 @@ impl AssetState {
     ) -> Result<AssetJournal, AssetError> {
         let (asset, inputs, outputs) = match call {
             AssetCall::Register(call) => {
-                let metadata = Metadata::new(
+                let metadata = Metadata::with_decimals(
                     call.name.clone(),
                     call.max_supply,
                     context.actor,
                     call.mint_authority,
+                    call.decimals,
                 )?;
                 (AssetContract::derive(&metadata, call.nonce)?, &[][..], 1)
             }
@@ -87,14 +89,15 @@ impl AssetState {
             ),
         };
         let mut shares: BTreeSet<_> = inputs.iter().copied().collect();
-        for index in 0..outputs {
-            shares.insert(Share::derive(
-                asset,
-                context.commitment,
-                u32::try_from(index).map_err(|_| AssetError::InvalidProgram)?,
-            ));
+        let count = u64::try_from(outputs).map_err(|_| AssetError::ShareIdOverflow)?;
+        self.next_share_id
+            .checked_add(count)
+            .ok_or(AssetError::ShareIdOverflow)?;
+        for index in 0..count {
+            shares.insert(Share::from_sequence(self.next_share_id + index));
         }
         Ok(AssetJournal {
+            previous_next_share_id: self.next_share_id,
             records: vec![(asset, self.records.get(&asset).cloned())],
             shares: shares
                 .into_iter()
@@ -112,6 +115,7 @@ impl AssetState {
     ) -> Result<Self, AssetError> {
         let journal = self.snapshot_operation(call, context)?;
         let mut view = Self {
+            next_share_id: self.next_share_id,
             records: journal
                 .records
                 .into_iter()
@@ -133,6 +137,7 @@ impl AssetState {
     pub(crate) fn rollback(&mut self, journal: AssetJournal) {
         let previous_supply = self.supply_snapshot();
         let before = AssetJournal {
+            previous_next_share_id: self.next_share_id,
             records: journal
                 .records
                 .iter()
@@ -179,6 +184,7 @@ impl AssetState {
                 }
             }
         }
+        self.next_share_id = journal.previous_next_share_id;
         self.advance_supply_summary(previous_supply, &before);
     }
 }

@@ -5,9 +5,12 @@ use super::{Ledger, LedgerError};
 use crate::{
     blockchain::{Block, Chain},
     common::Owner,
-    consensus::{ApplyBlockState, ValidatedBlock, validate_deploy, validate_emission},
+    consensus::{
+        ApplyBlockState, MAX_LIVE_COIN_SUPPLY, ValidatedBlock, expected_capped_emission,
+        validate_deploy, validate_emission,
+    },
     ledger::{CoinRollbackJournal, CoinUtxo, LedgerState, StateError, StateRollbackJournal},
-    monetary::coin::{CoinShare, Zeno},
+    monetary::coin::Zeno,
 };
 use crypto::StateRoot;
 
@@ -32,6 +35,62 @@ pub(super) enum BlockTransitionPoint {
 }
 
 impl Ledger {
+    /// Fill all execution commitments before mining a block template.
+    pub fn prepare_block_commitments(&self, block: &mut Block) -> Result<(), LedgerError> {
+        let executed = self.execute_block(block)?;
+        block.set_state_root(executed.state_root);
+        block.set_block_weight(executed.block_weight);
+        block.header.next_coin_id = executed.state.utxos.next_coin_id();
+        block.header.next_asset_share_id = executed.state.extensions.assets.next_share_id();
+        Ok(())
+    }
+
+    /// Bind explicit sequence references to a verified canonical ancestor.
+    /// Inputs allocated after that ancestor cannot be reinterpreted after a reorg.
+    pub fn validate_operation_anchor(
+        &self,
+        operation: &crate::operation::BlockOperation,
+    ) -> Result<(), LedgerError> {
+        use crate::operation::BlockOperation;
+        use crate::program::system::{
+            asset_program::type_::AssetCall,
+            script::execute::{DecodedProgramCall, decode_program},
+        };
+        let payment = match operation {
+            BlockOperation::ProgramCall(tx) => &tx.payment,
+            BlockOperation::DeployProgram(tx) => &tx.payment,
+        };
+        let anchor = self
+            .chain
+            .header_by_hash(&payment.anchor)
+            .ok_or(LedgerError::InvalidInputAnchor)?;
+        if payment
+            .inputs
+            .iter()
+            .any(|id| id.sequence() == 0 || id.sequence() >= anchor.next_coin_id)
+        {
+            return Err(LedgerError::InvalidInputAnchor);
+        }
+        if let BlockOperation::ProgramCall(tx) = operation {
+            let decoded = decode_program(&tx.call).map_err(|_| LedgerError::InvalidInputAnchor)?;
+            let asset_inputs = match &decoded {
+                DecodedProgramCall::Asset(AssetCall::Transfer(call)) => {
+                    Some(call.inputs.as_slice())
+                }
+                DecodedProgramCall::Asset(AssetCall::Burn(call)) => Some(call.inputs.as_slice()),
+                _ => None,
+            };
+            if asset_inputs.is_some_and(|inputs| {
+                inputs
+                    .iter()
+                    .any(|id| id.sequence() == 0 || id.sequence() >= anchor.next_asset_share_id)
+            }) {
+                return Err(LedgerError::InvalidInputAnchor);
+            }
+        }
+        Ok(())
+    }
+
     pub fn preview_block_state_root(&self, block: &Block) -> Result<StateRoot, LedgerError> {
         self.preview_block_commitments(block).map(|(root, _)| root)
     }
@@ -78,10 +137,14 @@ impl Ledger {
         let mut state = self.state.clone();
 
         let coin_supply_before = coin_utxo_total(&state)?;
+        if state.coin.supply() != Some(coin_supply_before) {
+            return Err(LedgerError::CoinSupplyMismatch);
+        }
+        if coin_supply_before > MAX_LIVE_COIN_SUPPLY {
+            return Err(LedgerError::LiveSupplyCapExceeded);
+        }
 
         let mut validated_subsidy = Zeno::ZERO;
-
-        let mut expected_burns = Zeno::ZERO;
 
         let mut journals = Vec::new();
 
@@ -100,24 +163,42 @@ impl Ledger {
             None => return Err(LedgerError::EmptyChain),
         };
 
+        let (operation_burn, mut operation_journals) = self.apply_operations(
+            &mut state,
+            block.operations(),
+            block.miner_program_id(),
+            chain_context,
+            height,
+        )?;
+        let mut expected_burns = operation_burn;
+        journals.append(&mut operation_journals);
+
+        // Operations are validated and applied first so their protocol burns
+        // determine how much of the normal/FOTE subsidy fits under the cap.
         if !block.is_genesis() {
             let emission = validate_emission(block)?;
+            let expected_subsidy = expected_capped_emission(
+                height,
+                block.operations(),
+                coin_supply_before,
+                operation_burn,
+            )?;
+            if emission.subsidy() != expected_subsidy {
+                return Err(crate::consensus::EmissionError::InvalidSubsidy.into());
+            }
 
             validated_subsidy = emission.subsidy();
-
-            expected_burns = emission.protocol_burn();
+            expected_burns = expected_burns
+                .checked_add(emission.protocol_burn())
+                .ok_or(LedgerError::SupplyOverflow)?;
 
             let mut created_coin_ids = Vec::new();
+            let previous_next_coin_id = state.utxos.next_coin_id();
             if !emission.miner_emission().is_zero() {
-                let id = CoinShare::from_emission(&emission.origin().0);
-                state.utxos.insert_coin(
-                    id,
-                    CoinUtxo {
-                        amount: emission.miner_emission(),
-
-                        owner: Owner::Program(emission.recipient()),
-                    },
-                )?;
+                let id = state.utxos.create_coin(CoinUtxo {
+                    amount: emission.miner_emission(),
+                    owner: Owner::Program(emission.recipient()),
+                })?;
                 created_coin_ids.push(id);
             }
 
@@ -130,71 +211,17 @@ impl Ledger {
                 .ok_or(StateError::AmountOverflow)?;
 
             let mut coin = CoinRollbackJournal {
+                previous_next_coin_id: Some(previous_next_coin_id),
                 created_coin_ids,
-
                 mined: emission.subsidy(),
-
                 ..CoinRollbackJournal::default()
             };
-
             state.record_protocol_burn(emission.protocol_burn(), &mut coin)?;
-
             journals.push(StateRollbackJournal {
                 coin: Some(coin),
                 program: None,
                 extension: None,
-                shielded: None,
-                shielded_asset: None,
-                shielded_asset_shares: None,
             });
-        }
-
-        for operation in block.operations() {
-            match operation {
-                crate::operation::BlockOperation::ProgramCall(tx) => {
-                    let prepared =
-                        crate::consensus::program_call::validate_program_call_with_applications(
-                            (**tx).clone(),
-                            chain_context,
-                            height.0,
-                            &state,
-                            self.applications.executor(),
-                        )?;
-
-                    let coin = &prepared.invocation.payment;
-
-                    let burn = expected_coin_burn(&state, coin, prepared.shielded_delta)?;
-
-                    expected_burns = expected_burns
-                        .checked_add(burn)
-                        .ok_or(LedgerError::SupplyOverflow)?;
-
-                    journals.push(
-                        state
-                            .apply_prepared_program_call_in_staged_state(
-                                prepared,
-                                block.miner_program_id(),
-                                chain_context,
-                                self.applications.executor(),
-                            )
-                            .map_err(|_| StateError::InvalidTransition)?,
-                    );
-                }
-
-                crate::operation::BlockOperation::DeployProgram(signed) => {
-                    let prepared =
-                        validate_deploy((**signed).clone(), chain_context, height, &state)?;
-                    let burn = expected_coin_burn(&state, &prepared.signed.payment, 0)?;
-                    expected_burns = expected_burns
-                        .checked_add(burn)
-                        .ok_or(LedgerError::SupplyOverflow)?;
-                    journals.push(state.apply_prepared_deploy_in_staged_state(
-                        prepared,
-                        block.miner_program_id(),
-                        self.applications.executor(),
-                    )?);
-                }
-            }
         }
 
         checkpoint(BlockTransitionPoint::BeforeAccountingCheck, &mut state)?;
@@ -223,6 +250,93 @@ impl Ledger {
         })
     }
 
+    fn apply_operations(
+        &self,
+        state: &mut LedgerState,
+        operations: &[crate::operation::BlockOperation],
+        miner: crypto::ProgramId,
+        chain_context: crate::common::ChainContext,
+        height: crate::common::Height,
+    ) -> Result<(Zeno, Vec<StateRollbackJournal>), LedgerError> {
+        let mut expected_burns = Zeno::ZERO;
+        let mut journals = Vec::with_capacity(operations.len());
+        for operation in operations {
+            self.validate_operation_anchor(operation)?;
+            match operation {
+                crate::operation::BlockOperation::ProgramCall(tx) => {
+                    let prepared =
+                        crate::consensus::program_call::validate_program_call_with_applications(
+                            (**tx).clone(),
+                            chain_context,
+                            height.0,
+                            state,
+                            self.applications.executor(),
+                        )?;
+
+                    let coin = &prepared.invocation.payment;
+
+                    let burn = expected_coin_burn(state, coin)?;
+
+                    expected_burns = expected_burns
+                        .checked_add(burn)
+                        .ok_or(LedgerError::SupplyOverflow)?;
+
+                    journals.push(
+                        state
+                            .apply_prepared_program_call_in_staged_state(
+                                prepared,
+                                miner,
+                                chain_context,
+                                self.applications.executor(),
+                            )
+                            .map_err(|_| StateError::InvalidTransition)?,
+                    );
+                }
+
+                crate::operation::BlockOperation::DeployProgram(signed) => {
+                    let prepared =
+                        validate_deploy((**signed).clone(), chain_context, height, state)?;
+                    let burn = expected_coin_burn(state, &prepared.signed.payment)?;
+                    expected_burns = expected_burns
+                        .checked_add(burn)
+                        .ok_or(LedgerError::SupplyOverflow)?;
+                    journals.push(state.apply_prepared_deploy_in_staged_state(
+                        prepared,
+                        miner,
+                        self.applications.executor(),
+                    )?);
+                }
+            }
+        }
+        Ok((expected_burns, journals))
+    }
+
+    /// Calculate the exact subsidy for the next block after applying and
+    /// validating its operations against the current state.
+    pub fn expected_next_emission(
+        &self,
+        miner: crypto::ProgramId,
+        operations: &[crate::operation::BlockOperation],
+    ) -> Result<Zeno, LedgerError> {
+        let height = crate::common::Height(
+            self.tip_height()
+                .map_or(0, |height| height.0.saturating_add(1)),
+        );
+        let supply = self
+            .state
+            .coin
+            .supply()
+            .ok_or(LedgerError::CoinSupplyMismatch)?;
+        if supply > MAX_LIVE_COIN_SUPPLY {
+            return Err(LedgerError::LiveSupplyCapExceeded);
+        }
+        let chain_context = self.chain_context.ok_or(LedgerError::EmptyChain)?;
+        let mut staged = self.state.clone();
+        let (operation_burn, _) =
+            self.apply_operations(&mut staged, operations, miner, chain_context, height)?;
+        expected_capped_emission(height, operations, supply, operation_burn).map_err(Into::into)
+    }
+
     pub(super) fn apply_validated_block(
         &mut self,
         validated: ValidatedBlock,
@@ -239,6 +353,12 @@ impl Ledger {
 
         if block.state_root() != executed.state_root {
             return Err(LedgerError::InvalidStateRoot);
+        }
+
+        if block.header.next_coin_id != executed.state.utxos.next_coin_id()
+            || block.header.next_asset_share_id != executed.state.extensions.assets.next_share_id()
+        {
+            return Err(LedgerError::InvalidUtxoCounters);
         }
 
         // All fallible insertion checks precede mutation. Execution stays staged,

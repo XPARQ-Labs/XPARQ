@@ -196,6 +196,15 @@ impl Ledger {
         if ledger.state_root()? != tip_root {
             return Err(LedgerError::InvalidStateRoot);
         }
+        let header = ledger
+            .chain
+            .header(&tip_height)
+            .ok_or(LedgerError::EmptyChain)?;
+        if header.next_coin_id != ledger.state.utxos.next_coin_id()
+            || header.next_asset_share_id != ledger.state.extensions.assets.next_share_id()
+        {
+            return Err(LedgerError::InvalidUtxoCounters);
+        }
 
         metrics.state_root = start.elapsed();
         Ok((ledger, metrics))

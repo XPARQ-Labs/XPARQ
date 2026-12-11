@@ -30,7 +30,7 @@ impl Drop for NodeProcess {
 }
 
 fn node_binary() -> &'static str {
-    env!("CARGO_BIN_EXE_node")
+    env!("CARGO_BIN_EXE_xparq")
 }
 
 fn temp_root(label: &str) -> PathBuf {
@@ -336,6 +336,12 @@ fn signed_wallet_transaction_gossips_is_mined_and_survives_restart() {
     let recipient_keys = SigningSeed::new(Signature::MlDsa44, Box::new([43; 32]));
     let recipient = program_id_from_public_key(&recipient_keys.public_key()).unwrap();
     let recipient_address = program_id_to_string(&recipient);
+    let anchor = kernel::crypto::BlockHash(
+        hex::decode(status(&a_rpc).unwrap()["tip_hash"].as_str().unwrap())
+            .unwrap()
+            .try_into()
+            .unwrap(),
+    );
     let sender_account = account(&a_rpc, &sender_program_id).unwrap();
     let available = sender_account["utxos"]
         .as_array()
@@ -373,7 +379,8 @@ fn signed_wallet_transaction_gossips_is_mined_and_survives_restart() {
             ],
             kernel::program::CoinCharges::new(Zeno::from_zeno(miner_fee)),
         )
-        .unwrap();
+        .unwrap()
+        .with_anchor(anchor);
         let transaction =
             AuthorizedProgramEnvelope::Program(Box::new(sender.sign_xpq_transfer(intent).unwrap()));
         let size = canonical_bytes(&transaction).unwrap().len() as u64;
@@ -478,12 +485,19 @@ fn program_call_is_accepted_mined_and_replayed_after_redb_restart() {
     let p2p = free_address();
     let node = start_node(&root, &p2p, &rpc, &[], None);
     wait_for_status(&rpc, |s| s["tip_height"] == 1);
+    let anchor = kernel::crypto::BlockHash(
+        hex::decode(status(&rpc).unwrap()["tip_hash"].as_str().unwrap())
+            .unwrap()
+            .try_into()
+            .unwrap(),
+    );
     let account = account(&rpc, &address).unwrap();
     let input = &account["utxos"].as_array().unwrap()[0];
     let id: CoinShare = input["id"].as_str().unwrap().parse().unwrap();
     let amount = input["amount"].as_u64().unwrap();
     let register = Register {
         name: "LIVEPROGRAM".into(),
+        decimals: 0,
         max_supply: Unit::from_units(100),
         initial_mint: Unit::from_units(10),
         mint_authority: kernel::common::Owner::Program(signer),
@@ -520,14 +534,14 @@ fn program_call_is_accepted_mined_and_replayed_after_redb_restart() {
             )],
             CoinCharges::new(Zeno::from_zeno(fee)),
         )
-        .unwrap();
+        .unwrap()
+        .with_anchor(anchor);
         let commitment = program_invocation_commitment(signer, &call, &payment, chain).unwrap();
         let tx = AuthorizedProgramEnvelope::Program(Box::new(AuthorizedProgramInvocation {
             signer,
             call: call.clone(),
             payment,
             authorization: AccountAuthorization {
-                salt: [0; 16],
                 public_key: keys.public_key(),
                 signature: keys.sign(commitment.as_bytes()),
             },

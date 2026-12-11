@@ -12,10 +12,10 @@ For a non-genesis block, a node checks that:
 1. The block has a valid structure and commitments, including its declared
    weight and operation data.
 2. Its height follows its parent and its previous-block hash names that parent.
-3. Its target is the one required by the active difficulty rule, and its
-   Argon2id proof of work meets that target.
+3. Its RandomX key anchor matches the required historical header, its target
+   matches the active difficulty rule, and its proof of work meets that target.
 4. Its emission declares the exact subsidy required by the height schedule and,
-   from height `1,100,001`, the block's valid miner fees.
+   from height `1,200,001`, the block's valid miner fees.
 5. Applying its operations produces valid authorization, ownership, value
    conservation, required protocol burns, and the committed canonical state.
 
@@ -25,9 +25,20 @@ against the chain's configured genesis and has no emission.
 
 ## Proof of work and difficulty adjustment
 
-XPARQ uses Argon2id proof of work. Its consensus parameters are 128 MiB of
-memory, one iteration, and one lane. A candidate must use the expected target
-for its height as well as produce a hash that satisfies that target.
+XPARQ uses standard RandomX v1 proof of work. The header commits to a key anchor
+that changes every 2,048 blocks with a 64-block lag. Heights through 2,112 use
+the bootstrap anchor; height 2,113 switches to the hash of block 2,048. Both full
+block admission and header synchronization check that anchor against history
+before hashing. A candidate must also use the expected target for its height.
+See [RandomX](docs/RANDOMX.md) for the exact key derivation and the memory
+requirements of fast mining and light verification.
+
+This is chain-spec version 12, with new header encoding, genesis hashes, and the
+extended emission schedule.
+The 32-byte key anchor is included in block weight and archival-burn accounting;
+burn rates and formulas are unchanged. Earlier Argon2id chains and their
+databases are incompatible; the node does not perform an automatic migration
+or reset.
 
 The active difficulty adjustment is [WBDA](WBDA.md). At every 2,500-block
 boundary, it measures the average block weight over the preceding
@@ -43,9 +54,10 @@ boundary examples are in [WBDA.md](WBDA.md).
 ## Emission and protocol burn
 
 The [emission model](EMISSION.md) starts at 1.562500 XPQ, rises to 50 XPQ, then
-halves to a permanent 0.781250 XPQ tail. Through height `1,100,000`, every
+halves through a 0.781250 XPQ phase to a permanent 0.390625 XPQ tail. Through
+height `1,200,000`, every
 non-genesis block declares the exact scheduled subsidy and miner fees are
-credited separately. Starting at height `1,100,001`, the scheduled
+credited separately. Starting at height `1,200,001`, the scheduled
 [FOTE](FOTE.md) rule reduces net tail issuance by the block's valid miner fees,
 down to zero. The protocol burn remains deducted from the gross subsidy.
 
@@ -81,12 +93,13 @@ from starting with its local chain.
 
 ## Policy documents and implementation
 
+- [RandomX](docs/RANDOMX.md): PoW construction, key schedule and migration.
 - [WBDA](WBDA.md): active weight-based difficulty adjustment.
 - [Emission model](EMISSION.md): active subsidy schedule and miner emission.
-- [FOTE](FOTE.md): fee-offset tail emission, active from height `1,100,001`.
+- [FOTE](FOTE.md): fee-offset tail emission, active from height `1,200,001`.
 - [Architecture](docs/ARCHITECTURE.md): consensus module responsibilities.
 - `kernel/src/consensus/block.rs`: canonical block admission.
-- `kernel/src/consensus/pow.rs`: Argon2id proof-of-work construction.
+- `kernel/src/consensus/pow.rs`: RandomX proof-of-work construction and key rules.
 - `kernel/src/consensus/policy/`: difficulty, emission, and burn rules.
 - `kernel/src/consensus/fork/`: cumulative-work calculation, fork choice, and
   reorganization planning.

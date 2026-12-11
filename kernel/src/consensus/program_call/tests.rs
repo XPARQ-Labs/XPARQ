@@ -32,7 +32,7 @@ fn coin_intent(seed: &SigningSeed, input_tag: u8, amount: u64) -> CoinTransition
 
     CoinTransition::coin(
         owner,
-        vec![CoinShare::from_bytes([input_tag; HASH_SIZE])],
+        vec![CoinShare::from_sequence(u64::from(input_tag))],
         vec![CoinOutput::new(owner, Zeno::from_zeno(amount))],
     )
     .expect("valid coin fixture")
@@ -51,7 +51,6 @@ fn authorize_transfer(
         call,
         payment: intent,
         authorization: AccountAuthorization {
-            salt: [0; 16],
             public_key: signer_seed.public_key(),
             signature: signer_seed.sign(commitment.as_bytes()),
         },
@@ -89,7 +88,7 @@ fn deployed_vm_call_requires_registry_and_exact_fuel_burn() {
         opcode: 0,
         payload: id.as_bytes().to_vec(),
     };
-    let input = CoinShare::from_bytes([9; HASH_SIZE]);
+    let input = CoinShare::from_sequence(9);
     let input_amount = Zeno::from_zeno(1_000_000);
     struct VmState {
         registry: ProgramRegistry,
@@ -131,7 +130,6 @@ fn deployed_vm_call_requires_registry_and_exact_fuel_burn() {
             call: call.clone(),
             payment,
             authorization: AccountAuthorization {
-                salt: [0; 16],
                 public_key: owner.public_key(),
                 signature: owner.sign(commitment.as_bytes()),
             },

@@ -43,6 +43,7 @@ fn main() {
                     amount,
                     &vec![owner; outputs_per_tx],
                     chain,
+                    baseline.tip_hash().unwrap(),
                     true,
                 ));
             }

@@ -41,7 +41,7 @@ pub(super) fn submit_block(path: Option<&str>, encoded: &str) -> Result<(), Stri
         .collect::<Result<BTreeSet<_>, _>>()?;
     let mempool =
         reconcile_pending_operations(&ledger, read_pending_operations(&database)?, &included);
-    persist_block_and_pending(&database, &block, &mempool)?;
+    persist_block_and_pending(&database, &ledger, &block, &mempool)?;
     let _ = update_ledger_cache(&database, ledger)?;
     notify_gossip();
     let hash = block.hash().map_err(|error| error.to_string())?;
@@ -81,7 +81,9 @@ pub(super) fn recover_mempool(path: &Path, ledger: &Ledger) -> Result<(), String
     let pending = match read_pending_operations(path) {
         Ok(pending) => pending,
         Err(error) => {
-            eprintln!("node: discarded unreadable redb mempool reason={error}");
+            crate::node::log_node(format!(
+                "node: discarded unreadable redb mempool reason={error}"
+            ));
             return write_pending_operations(path, &[]);
         }
     };
@@ -98,7 +100,7 @@ pub(super) fn load_or_initialize_uncached(path: &Path) -> Result<Ledger, String>
     let mut ledger = Ledger::new().with_applications(extension::SystemApplications);
     kernel::consensus::apply_genesis(&mut ledger, block.clone(), EXPECTED_GENESIS_HASH)
         .map_err(|error| error.to_string())?;
-    persist_block_and_mempool(path, &block, &[])?;
+    persist_block_and_mempool(path, &ledger, &block, &[])?;
     Ok(ledger)
 }
 
@@ -414,7 +416,7 @@ pub(super) fn update_ledger_cache(path: &Path, mut ledger: Ledger) -> Result<Arc
     drop(cache);
 
     if let Err(error) = crate::snapshot::write_if_due(path, &ledger) {
-        eprintln!("node: snapshot write failed: {error}");
+        crate::node::log_node(format!("node: snapshot write failed: {error}"));
     }
 
     Ok(ledger)
@@ -426,15 +428,21 @@ pub(super) fn load_existing(path: &Path) -> Result<Ledger, String> {
             Ok(ledger) => {
                 if ledger.tip_height().is_some_and(|height| height.0 >= next) {
                     if let Err(error) = crate::snapshot::write(path, &ledger) {
-                        eprintln!("node: replayed restart checkpoint write failed: {error}");
+                        crate::node::log_node(format!(
+                            "node: replayed restart checkpoint write failed: {error}"
+                        ));
                     }
                 }
                 return Ok(ledger);
             }
-            Err(error) => eprintln!("node: snapshot replay failed, using full replay: {error}"),
+            Err(error) => crate::node::log_node(format!(
+                "node: snapshot replay failed, using full replay: {error}"
+            )),
         },
         Ok(None) => {}
-        Err(error) => eprintln!("node: snapshot ignored, using full replay: {error}"),
+        Err(error) => crate::node::log_node(format!(
+            "node: snapshot ignored, using full replay: {error}"
+        )),
     }
     replay_from_genesis(path)
 }
@@ -451,7 +459,9 @@ fn replay_from_genesis(path: &Path) -> Result<Ledger, String> {
     // its checkpoint even below the periodic snapshot interval, so an older
     // database needs this expensive migration only once.
     if let Err(error) = crate::snapshot::write(path, &ledger) {
-        eprintln!("node: validated restart checkpoint write failed: {error}");
+        crate::node::log_node(format!(
+            "node: validated restart checkpoint write failed: {error}"
+        ));
     }
     Ok(ledger)
 }
@@ -485,7 +495,7 @@ fn replay_body_reader(
         super::journal::prune_journals(path, &mut ledger)?;
         trim_body_cache(&mut ledger)?;
         if let Err(error) = crate::snapshot::write_if_due(path, &ledger) {
-            eprintln!("node: snapshot write failed: {error}");
+            crate::node::log_node(format!("node: snapshot write failed: {error}"));
         }
     }
     super::journal::prune_journals(path, &mut ledger)?;

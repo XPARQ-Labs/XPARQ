@@ -3,7 +3,9 @@
 use super::CodeError;
 use crate::{
     common::Owner,
-    monetary::asset::{ASSET_NAME_MAX_LEN, AssetContract, Unit, validate_asset_name},
+    monetary::asset::{
+        ASSET_NAME_MAX_LEN, AssetContract, Unit, validate_asset_decimals, validate_asset_name,
+    },
 };
 use borsh::{BorshDeserialize, BorshSerialize};
 
@@ -21,6 +23,7 @@ pub struct TransferRequest {
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct RegisterAssetRequest {
     pub name: String,
+    pub decimals: u8,
     pub max_supply: Unit,
     pub initial_mint: Unit,
     pub nonce: u64,
@@ -55,6 +58,7 @@ pub(crate) fn decode_register_request(
     let request =
         RegisterAssetRequest::deserialize(bytes).map_err(|_| CodeError::InvalidInstruction)?;
     validate_asset_name(&request.name).map_err(|_| CodeError::InvalidInstruction)?;
+    validate_asset_decimals(request.decimals).map_err(|_| CodeError::InvalidInstruction)?;
     if request.max_supply.is_zero()
         || request.initial_mint.is_zero()
         || request.initial_mint > request.max_supply

@@ -95,7 +95,6 @@ fn signed(
             call: call.clone(),
             payment,
             authorization: AccountAuthorization {
-                salt: [0; 16],
                 public_key: seed.public_key(),
                 signature: seed.sign(commitment.as_bytes()),
             },
@@ -184,7 +183,7 @@ fn fixture() -> (
     state
         .utxos
         .insert_coin(
-            CoinShare::from_bytes([1; 32]),
+            CoinShare::from_sequence(1),
             CoinUtxo {
                 amount: initial,
                 owner: Owner::Program(signer),
@@ -197,6 +196,7 @@ fn fixture() -> (
         opcode: AssetOpcode::Register as u8,
         payload: borsh::to_vec(&Register {
             name: "VAULT".into(),
+            decimals: 0,
             max_supply: Unit::from_units(100),
             initial_mint: Unit::from_units(15),
             mint_authority: Owner::Program(signer),
@@ -329,7 +329,6 @@ fn direct_signer_cannot_spend_contract_coin_and_failed_asset_settlement_is_atomi
         call,
         payment,
         authorization: AccountAuthorization {
-            salt: [0; 16],
             public_key: seed.public_key(),
             signature: seed.sign(commitment.as_bytes()),
         },
@@ -380,6 +379,7 @@ fn direct_signer_cannot_spend_contract_coin_and_failed_asset_settlement_is_atomi
                 crate::monetary::asset::Share,
                 crate::monetary::asset::AssetShare,
             >::new(),
+            staged.extensions.assets.next_share_id(),
         ))
         .unwrap(),
     )
@@ -461,6 +461,7 @@ fn contract_registers_mints_repeatedly_and_rolls_back_all_asset_changes() {
         signer,
         Some(RegisterAssetRequest {
             name: "LAUNCH".into(),
+            decimals: 6,
             max_supply: Unit::from_units(11),
             initial_mint: Unit::from_units(1),
             nonce: 9,
@@ -474,7 +475,7 @@ fn contract_registers_mints_repeatedly_and_rolls_back_all_asset_changes() {
     );
     let actor = Owner::Program(id);
     let asset = AssetContract::derive(
-        &Metadata::new("LAUNCH".into(), Unit::from_units(11), actor, actor).unwrap(),
+        &Metadata::with_decimals("LAUNCH".into(), Unit::from_units(11), actor, actor, 6).unwrap(),
         9,
     )
     .unwrap();
@@ -610,6 +611,7 @@ fn invalid_payment_and_direct_signer_mint_cannot_change_program_asset() {
         signer,
         Some(RegisterAssetRequest {
             name: "OWNED".into(),
+            decimals: 0,
             max_supply: Unit::from_units(100),
             initial_mint: Unit::from_units(1),
             nonce: 1,
@@ -690,6 +692,7 @@ fn mint_existing_asset_requires_program_authority_and_accepts_implicit_recipient
         opcode: AssetOpcode::Register as u8,
         payload: borsh::to_vec(&Register {
             name: "EXTERNAL".into(),
+            decimals: 0,
             max_supply: Unit::from_units(100),
             initial_mint: Unit::from_units(1),
             mint_authority: Owner::Program(id),
@@ -769,6 +772,7 @@ fn program_can_mint_u64_max_amounts_to_another_deployed_program() {
         signer,
         Some(RegisterAssetRequest {
             name: "BIG".into(),
+            decimals: 0,
             max_supply: Unit::from_units(u64::MAX),
             initial_mint: Unit::from_units(1),
             nonce: 1,
@@ -817,6 +821,7 @@ fn failed_first_mint_discards_registration_and_payment() {
         signer,
         Some(RegisterAssetRequest {
             name: "FULL".into(),
+            decimals: 0,
             max_supply: Unit::from_units(u64::MAX),
             initial_mint: Unit::from_units(u64::MAX),
             nonce: 1,

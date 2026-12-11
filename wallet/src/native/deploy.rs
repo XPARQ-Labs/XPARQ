@@ -28,6 +28,7 @@ pub(super) fn deploy_program(args: &[String]) -> Result<(), String> {
         .validate_structure()
         .map_err(|e| format!("invalid XPVM program: {e:?}"))?;
     let program_id = kernel::crypto::program_id_to_string(&wallet.program_id());
+    let anchor = super::rpc::fetch_chain_anchor(rpc)?;
     let account = fetch_account(rpc, &program_id)?;
     let mut candidates = account
         .utxos
@@ -52,7 +53,7 @@ pub(super) fn deploy_program(args: &[String]) -> Result<(), String> {
             .checked_add(utxo.amount)
             .ok_or("selected coin amount overflow")?;
         if let Some((signed, quote, burn, fee)) =
-            quote_selected(rpc, &wallet, &deploy, &inputs, total)?
+            quote_selected(rpc, &wallet, &deploy, &inputs, total, anchor)?
         {
             drop(wallet);
             let bytes = canonical_bytes(&signed).map_err(|e| e.to_string())?;
@@ -88,6 +89,7 @@ fn quote_selected(
     deploy: &DeployProgram,
     inputs: &[CoinShare],
     total: u64,
+    anchor: kernel::crypto::BlockHash,
 ) -> Result<Option<(AuthorizedDeployProgram, serde_json::Value, u64, u64)>, String> {
     let mut burn = 0u64;
     let mut fee = AUTOMATIC_FEE_ZENO_PER_BYTE;
@@ -110,7 +112,8 @@ fn quote_selected(
             outputs,
             CoinCharges::new(Zeno::from_zeno(fee)),
         )
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())?
+        .with_anchor(anchor);
         let signed = wallet.0.sign_deploy_program(deploy.clone(), payment)?;
         let quote: serde_json::Value = http_post_bytes(
             rpc,
@@ -170,7 +173,7 @@ mod tests {
         };
         let payment = CoinTransition::coin_with_charges(
             wallet.program_id,
-            vec![CoinShare::from_bytes([3; kernel::crypto::HASH_SIZE])],
+            vec![CoinShare::from_sequence(3)],
             vec![CoinOutput::new(wallet.program_id, Zeno::from_zeno(90))],
             CoinCharges::new(Zeno::from_zeno(10)),
         )

@@ -5,7 +5,7 @@ use super::execution::BlockTransitionPoint;
 use crate::ledger::utxo::ExecutionContext;
 use crate::{ledger::CoinUtxo, monetary::coin::CoinShare, program::CoinTransition};
 use borsh::BorshDeserialize;
-use crypto::{ProgramId, canonical_bytes};
+use crypto::canonical_bytes;
 
 use super::*;
 
@@ -21,146 +21,6 @@ use crate::{
 
 fn ledger_bytes(ledger: &Ledger) -> Vec<u8> {
     borsh::to_vec(ledger).expect("ledger must serialize canonically")
-}
-
-fn shielded_fixture(
-    asset: crate::monetary::asset::AssetContract,
-    marker: u8,
-    transparent_delta: i128,
-) -> crate::shielded::ShieldedTransaction {
-    crate::shielded::ShieldedTransaction {
-        format_version: crate::shielded::SHIELDED_TRANSACTION_VERSION,
-        asset,
-        transparent_inputs: Vec::new(),
-        transparent_output: None,
-        actor: ProgramId([marker; crypto::PROGRAM_ID_SIZE]),
-        anchor: crypto::Hash([0; crypto::HASH_SIZE]),
-        nullifiers: vec![crate::shielded::Nullifier::from_hash(crypto::Hash(
-            [marker; 32],
-        ))],
-        outputs: vec![crate::shielded::NoteCommitment::from_hash(crypto::Hash(
-            [marker.wrapping_add(1); 32],
-        ))],
-        encrypted_outputs: Vec::new(),
-        action_commitments: Vec::new(),
-        cv_net_total: [0; 32],
-        transparent_delta,
-        xpq_fee_payment: None,
-        proof: Vec::new(),
-    }
-}
-
-#[test]
-fn shielded_state_root_accounts_for_every_serialized_component_and_roundtrips() {
-    let asset = crate::monetary::asset::AssetContract::from_bytes([7; 32]);
-    let mut native = LedgerState::default();
-    native
-        .shielded
-        .apply_verified(&shielded_fixture(
-            crate::shielded::XPQ_SHIELDED_ASSET,
-            1,
-            10,
-        ))
-        .unwrap();
-    let native_root = native.state_root().unwrap();
-    let native_bytes = borsh::to_vec(&native).unwrap();
-    let native_restored = LedgerState::try_from_slice(&native_bytes).unwrap();
-    assert_eq!(native_restored.state_root().unwrap(), native_root);
-
-    let mut per_asset = LedgerState::default();
-    per_asset
-        .shielded_assets
-        .entry(asset)
-        .or_default()
-        .apply_verified(&shielded_fixture(asset, 2, 10))
-        .unwrap();
-    let asset_root = per_asset.state_root().unwrap();
-    let asset_bytes = borsh::to_vec(&per_asset).unwrap();
-    let asset_restored = LedgerState::try_from_slice(&asset_bytes).unwrap();
-    assert_eq!(asset_restored.state_root().unwrap(), asset_root);
-    assert_ne!(asset_root, native_root);
-}
-
-#[test]
-fn shielded_growth_quote_uses_current_pool_balance_without_mutating_it() {
-    let asset = crate::monetary::asset::AssetContract::from_bytes([8; 32]);
-    let mut pool = crate::shielded::ShieldedPoolState::default();
-    let empty = pool.clone();
-    assert!(
-        pool.apply_verified(&shielded_fixture(asset, 5, -1))
-            .is_err()
-    );
-    assert_eq!(pool, empty);
-    pool.apply_verified(&shielded_fixture(asset, 3, 100))
-        .unwrap();
-    let before = pool.clone();
-    let spend = shielded_fixture(asset, 4, -40);
-    let quoted = pool.canonical_state_growth_weight(&spend).unwrap();
-    let mut preview = pool.clone();
-    preview.apply_verified(&spend).unwrap();
-    let before_len = crypto::canonical_length(&pool).unwrap();
-    let after_len = crypto::canonical_length(&preview).unwrap();
-    assert_eq!(quoted, after_len - before_len);
-    assert_eq!(pool, before);
-    assert_eq!(preview.pool_balance().as_zeno(), 60);
-}
-
-#[test]
-#[cfg(feature = "shielded")]
-fn shielded_asset_rollback_does_not_reuse_a_combined_supply_cache() {
-    use crate::{
-        common::Owner,
-        ledger::StateRollbackJournal,
-        monetary::asset::Unit,
-        program::system::asset_program::type_::{AssetCall, Register},
-    };
-    let mut state = LedgerState::default();
-    let owner = Owner::Program(ProgramId([23; 32]));
-    state
-        .extensions
-        .assets
-        .apply(
-            &AssetCall::Register(Register {
-                name: "SHIELDED ROLLBACK".into(),
-                max_supply: Unit::from_units(100),
-                initial_mint: Unit::from_units(100),
-                mint_authority: owner,
-                nonce: 1,
-            }),
-            ExecutionContext {
-                actor: owner,
-                commitment: [24; 32],
-            },
-        )
-        .unwrap();
-    let asset = *state.extensions.assets.records().keys().next().unwrap();
-    let shares: Vec<_> = state.extensions.assets.shares().keys().copied().collect();
-    state.validate_supply_invariants().unwrap();
-    let before = state.clone();
-    let transaction = shielded_fixture(asset, 25, 100);
-    let pool = state.shielded_assets.entry(asset).or_default();
-    let shielded = pool.apply_verified(&transaction).unwrap();
-    let asset_shares = state
-        .extensions
-        .assets
-        .settle_shielded(asset, &shares, None, owner, [26; 32])
-        .unwrap();
-    state.validate_supply_invariants().unwrap();
-    state.audit_supply_invariants().unwrap();
-    state
-        .rollback_state(StateRollbackJournal {
-            coin: None,
-            program: None,
-            extension: None,
-            shielded: None,
-            shielded_asset: Some((asset, shielded)),
-            shielded_asset_shares: Some(asset_shares),
-        })
-        .unwrap();
-    assert!(state.shielded_assets.is_empty());
-    state.validate_supply_invariants().unwrap();
-    assert_eq!(state, before);
-    assert_eq!(state.state_root().unwrap(), before.state_root().unwrap());
 }
 
 #[test]
@@ -198,12 +58,12 @@ fn signed_deploy_commits_registry_and_rolls_back_atomically() {
         vec![CoinOutput::new(owner, Zeno::ONE)],
         CoinCharges::new(fee),
     )
-    .unwrap();
+    .unwrap()
+    .with_anchor(ledger.tip_hash().unwrap());
     let draft = AuthorizedDeployProgram {
         deploy: deploy.clone(),
         payment: draft_payment,
         authorization: AccountAuthorization {
-            salt: [0; 16],
             public_key: seed.public_key(),
             signature: seed.sign(b"deploy-size-fixture"),
         },
@@ -221,7 +81,8 @@ fn signed_deploy_commits_registry_and_rolls_back_atomically() {
         vec![CoinOutput::new(owner, amount)],
         CoinCharges::new(fee),
     )
-    .unwrap();
+    .unwrap()
+    .with_anchor(ledger.tip_hash().unwrap());
     let mut signed = AuthorizedDeployProgram { payment, ..draft };
     let commitment = signed.commitment(chain).unwrap();
     signed.authorization.signature = seed.sign(commitment.as_bytes());
@@ -248,9 +109,8 @@ fn signed_deploy_commits_registry_and_rolls_back_atomically() {
         vec![BlockOperation::DeployProgram(Box::new(signed))],
     )
     .unwrap();
-    let (root, weight) = ledger.preview_block_commitments(&block).unwrap();
-    block.set_state_root(root);
-    block.set_block_weight(weight);
+    ledger.prepare_block_commitments(&mut block).unwrap();
+    let root = block.state_root();
     ledger
         .apply_validated_block(validate_candidate_for_apply(&block, &ledger.chain).unwrap())
         .unwrap();
@@ -273,7 +133,7 @@ fn unexpected_coin_supply_delta_is_rejected() {
     state
         .utxos
         .insert_coin(
-            CoinShare::from_bytes([0x44; crypto::HASH_SIZE]),
+            CoinShare::from_sequence(0x44),
             CoinUtxo {
                 amount: Zeno::from_zeno(109),
 
@@ -400,13 +260,9 @@ fn empty_next_candidate(ledger: &Ledger, miner: crypto::ProgramId) -> Block {
 fn commit_empty_block(ledger: &mut Ledger, miner: crypto::ProgramId) -> Block {
     let mut block = empty_next_candidate(ledger, miner);
 
-    let (state_root, block_weight) = ledger
-        .preview_block_commitments(&block)
+    ledger
+        .prepare_block_commitments(&mut block)
         .expect("preview commitments");
-
-    block.set_state_root(state_root);
-
-    block.set_block_weight(block_weight);
 
     let validated = validate_candidate_for_apply(&block, &ledger.chain).expect("valid candidate");
 
@@ -474,13 +330,9 @@ fn committed_block_then_rollback_restores_entire_ledger_byte_for_byte() {
 
     let mut block = empty_height_one_candidate(&ledger, miner);
 
-    let (state_root, block_weight) = ledger
-        .preview_block_commitments(&block)
+    ledger
+        .prepare_block_commitments(&mut block)
         .expect("preview commitments");
-
-    block.set_state_root(state_root);
-
-    block.set_block_weight(block_weight);
 
     let validated = validate_candidate_for_apply(&block, &ledger.chain).expect("valid candidate");
 
@@ -764,11 +616,10 @@ fn invalid_block_weight_after_staging_does_not_mutate_ledger() {
 
     let mut block = empty_next_candidate(&ledger, miner);
 
-    let (state_root, block_weight) = ledger
-        .preview_block_commitments(&block)
+    ledger
+        .prepare_block_commitments(&mut block)
         .expect("preview commitments");
-
-    block.set_state_root(state_root);
+    let block_weight = block.block_weight();
 
     //
 
@@ -916,6 +767,7 @@ fn program_block_snapshot_replay_and_reorg_restore_exact_state() {
 
     let register = Register {
         name: "ATOMIC".into(),
+        decimals: 0,
 
         max_supply: ExtUnit::from_units(100),
 
@@ -937,7 +789,8 @@ fn program_block_snapshot_replay_and_reorg_restore_exact_state() {
     let sign = |output| {
         let payment =
             CoinTransition::coin(signer, vec![input], vec![CoinOutput::new(signer, output)])
-                .unwrap();
+                .unwrap()
+                .with_anchor(parent.tip_hash().unwrap());
 
         let commitment = program_invocation_commitment(signer, &call, &payment, chain).unwrap();
 
@@ -949,7 +802,6 @@ fn program_block_snapshot_replay_and_reorg_restore_exact_state() {
             payment,
 
             authorization: AccountAuthorization {
-                salt: [0; 16],
                 public_key: seed.public_key(),
 
                 signature: seed.sign(commitment.as_bytes()),
@@ -967,8 +819,6 @@ fn program_block_snapshot_replay_and_reorg_restore_exact_state() {
             &AssetCall::Register(register),
             ExecutionContext {
                 actor: crate::common::Owner::Program(signer),
-
-                commitment: [9; 32],
             },
         )
         .unwrap();
@@ -1021,11 +871,7 @@ fn program_block_snapshot_replay_and_reorg_restore_exact_state() {
 
     assert_eq!(ledger, parent);
 
-    let executed = ledger.execute_block(&block).unwrap();
-
-    block.set_state_root(executed.state_root);
-
-    block.set_block_weight(executed.block_weight);
+    ledger.prepare_block_commitments(&mut block).unwrap();
 
     let validated = validate_candidate_for_apply(&block, &ledger.chain).unwrap();
 
@@ -1086,7 +932,7 @@ fn program_block_snapshot_replay_and_reorg_restore_exact_state() {
         .as_mut()
         .unwrap()
         .created_coin_ids
-        .push(CoinShare::from_bytes([0xfa; crypto::HASH_SIZE]));
+        .push(CoinShare::from_sequence(0xfa));
 
     let before = ledger_bytes(&corrupt);
 
@@ -1163,8 +1009,6 @@ fn active_program_lifecycle_replays_and_rolls_back_every_opcode() {
                 &call,
                 ExecutionContext {
                     actor: crate::common::Owner::Program(signer),
-
-                    commitment: [11; 32],
                 },
             )
             .unwrap();
@@ -1200,7 +1044,8 @@ fn active_program_lifecycle_replays_and_rolls_back_every_opcode() {
                 vec![CoinOutput::new(signer, output)],
                 CoinCharges::new(Zeno::ONE),
             )
-            .unwrap();
+            .unwrap()
+            .with_anchor(ledger.tip_hash().unwrap());
 
             let commitment = program_invocation_commitment(signer, &call, &payment, chain).unwrap();
 
@@ -1212,7 +1057,6 @@ fn active_program_lifecycle_replays_and_rolls_back_every_opcode() {
                 payment,
 
                 authorization: AccountAuthorization {
-                    salt: [0; 16],
                     public_key: seed.public_key(),
 
                     signature: seed.sign(commitment.as_bytes()),
@@ -1256,11 +1100,7 @@ fn active_program_lifecycle_replays_and_rolls_back_every_opcode() {
         )
         .unwrap();
 
-        let (root, weight) = ledger.preview_block_commitments(&block).unwrap();
-
-        block.set_state_root(root);
-
-        block.set_block_weight(weight);
+        ledger.prepare_block_commitments(&mut block).unwrap();
 
         ledger
             .apply_validated_block(validate_candidate_for_apply(&block, &ledger.chain).unwrap())
@@ -1289,6 +1129,7 @@ fn active_program_lifecycle_replays_and_rolls_back_every_opcode() {
         &seed,
         AssetCall::Register(Register {
             name: "LIFECYCLE".into(),
+            decimals: 0,
 
             max_supply: ExtUnit::from_units(100),
 
@@ -1326,6 +1167,89 @@ fn active_program_lifecycle_replays_and_rolls_back_every_opcode() {
     );
 
     checkpoints.push(ledger.clone());
+
+    // A live coin input may precede an ancestor while an asset input does not.
+    // The asset namespace needs its own committed allocation bound.
+    let ancestor = &checkpoints[1];
+    let ancestor_hash = ancestor.tip_hash().unwrap();
+    let ancestor_header = ancestor
+        .chain
+        .header(&ancestor.tip_height().unwrap())
+        .unwrap();
+    assert_eq!(ancestor_header.next_asset_share_id, 2);
+    assert!(ancestor_header.next_coin_id > ancestor_header.next_asset_share_id);
+    let input = ledger
+        .state
+        .utxos
+        .coins()
+        .find(|(id, coin)| {
+            id.sequence() < ancestor_header.next_coin_id
+                && coin.owner == crate::common::Owner::Program(signer)
+        })
+        .unwrap()
+        .0;
+    let new_share = crate::monetary::asset::Share::new(ancestor_header.next_asset_share_id);
+    assert!(
+        ledger
+            .state
+            .extensions
+            .assets
+            .shares()
+            .contains_key(&new_share)
+    );
+    let transfer = Transfer {
+        asset,
+        inputs: vec![new_share],
+        outputs: vec![AssetOutput::new(
+            crate::common::Owner::Program(signer),
+            ExtUnit::from_units(20),
+        )],
+    };
+    let call = ProgramCall {
+        program: SystemProgramId::ASSET,
+        opcode: AssetOpcode::Transfer as u8,
+        payload: borsh::to_vec(&transfer).unwrap(),
+    };
+    let payment = CoinTransition::coin(
+        signer,
+        vec![input],
+        vec![CoinOutput::new(signer, Zeno::ONE)],
+    )
+    .unwrap()
+    .with_anchor(ancestor_hash);
+    let commitment =
+        program_invocation_commitment(signer, &call, &payment, ledger.chain_context.unwrap())
+            .unwrap();
+    let operation =
+        crate::operation::BlockOperation::ProgramCall(Box::new(AuthorizedProgramInvocation {
+            signer,
+            call,
+            payment,
+            authorization: AccountAuthorization {
+                public_key: seed.public_key(),
+                signature: seed.sign(commitment.as_bytes()),
+            },
+        }));
+    let before = ledger_bytes(&ledger);
+    assert!(matches!(
+        ledger.validate_operation_anchor(&operation),
+        Err(LedgerError::InvalidInputAnchor)
+    ));
+    assert!(matches!(
+        ledger.expected_next_emission(signer, &[operation.clone()]),
+        Err(LedgerError::InvalidInputAnchor)
+    ));
+    assert_eq!(ledger_bytes(&ledger), before);
+    let mut current = operation;
+    let crate::operation::BlockOperation::ProgramCall(tx) = &mut current else {
+        unreachable!()
+    };
+    tx.payment.anchor = ledger.tip_hash().unwrap();
+    let commitment =
+        program_invocation_commitment(signer, &tx.call, &tx.payment, ledger.chain_context.unwrap())
+            .unwrap();
+    tx.authorization.signature = seed.sign(commitment.as_bytes());
+    assert!(ledger.validate_operation_anchor(&current).is_ok());
 
     let inputs = ledger
         .state

@@ -33,7 +33,7 @@ impl Drop for Scratch {
     fn drop(&mut self) {
         crate::storage::release_cached_database(&self.0);
         if let Err(error) = fs::remove_dir_all(&self.0) {
-            eprintln!("recovery: scratch cleanup failed: {error}");
+            crate::node::log_node(format!("recovery: scratch cleanup failed: {error}"));
         }
     }
 }
@@ -95,7 +95,9 @@ where
         sync.ancestor_height.0,
     )
     .unwrap_or_else(|error| {
-        eprintln!("recovery: local snapshot unavailable, replaying genesis: {error}");
+        crate::node::log_node(format!(
+            "recovery: local snapshot unavailable, replaying genesis: {error}"
+        ));
         None
     });
     let (mut staged, next) = restored.unwrap_or_else(|| {
@@ -132,7 +134,7 @@ where
             }
         }
         super::journal::copy_receipt(database, &scratch.0, &captured, &block)?;
-        persist_block_and_pending(&scratch.0, &block, &[])?;
+        persist_block_and_pending(&scratch.0, &staged, &block, &[])?;
         super::journal::prune_journals(&scratch.0, &mut staged)?;
         trim_body_cache(&mut staged)?;
     }
@@ -177,7 +179,7 @@ where
             ));
             return Err(format!("invalid recovery candidate block: {error}"));
         }
-        persist_block_and_pending(&scratch.0, &block, &[])?;
+        persist_block_and_pending(&scratch.0, &staged, &block, &[])?;
         super::journal::prune_journals(&scratch.0, &mut staged)?;
         trim_body_cache(&mut staged)?;
     }
@@ -253,11 +255,11 @@ where
     )?;
     update_ledger_cache(database, staged)?;
     notify_gossip();
-    println!(
+    crate::node::log_info(format!(
         "recovery: committed fork_height={} applied_blocks={}",
         sync.ancestor_height.0,
         sync.headers.len()
-    );
+    ));
     Ok(sync.headers.len())
 }
 

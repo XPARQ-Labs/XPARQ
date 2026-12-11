@@ -32,9 +32,7 @@ def command(args, *, quiet=False):
 def build():
     env = dict(os.environ, CARGO_TARGET_DIR=str(DEVKIT / 'target'))
     subprocess.run(['cargo', 'build', '-p', 'node', '-p', 'wallet', '-p', 'xparq-devkit',
-                    '--no-default-features', '--features', 'devnet', '--locked', '--offline',
-                    '--config', 'profile.dev.package.argon2.opt-level=3',
-                    '--config', 'profile.dev.package.blake2.opt-level=3'],
+                    '--no-default-features', '--features', 'devnet', '--locked', '--offline'],
                    cwd=ROOT, env=env, check=True)
 
 

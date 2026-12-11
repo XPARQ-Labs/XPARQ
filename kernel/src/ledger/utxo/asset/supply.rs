@@ -27,6 +27,7 @@ impl AssetState {
         let Self {
             records,
             shares,
+            next_share_id: _,
             by_owner: _,
             owner_asset_balances: _,
             asset_roles: _,
@@ -67,6 +68,11 @@ impl AssetState {
         &self,
     ) -> Option<Result<(), crate::ledger::LedgerError>> {
         use crate::ledger::LedgerError;
+        // Supply memoization covers map roots only; the allocator is canonical
+        // metadata and must be checked even when neither map changed.
+        if !self.valid_share_sequence() {
+            return Some(Err(LedgerError::InvalidAssetState));
+        }
         let mut key = self.supply_snapshot()?;
         // Unknown shares take precedence over record accounting errors, as in the full audit.
         for asset in key.dirty.keys() {

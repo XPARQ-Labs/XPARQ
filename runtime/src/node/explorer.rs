@@ -336,7 +336,7 @@ pub(super) fn explorer_program_response(
                     .ok_or("indexed activity transaction is missing from its block")?;
 
                 if let Some(activity) =
-                    program_transaction_activity(&transaction, program_id, &block)?
+                    program_transaction_activity(ledger, &transaction, program_id, &block)?
                 {
                     activities.push(activity);
                 }
@@ -374,6 +374,8 @@ pub(super) fn explorer_program_response(
 }
 
 pub(super) fn program_transaction_activity(
+    ledger: &Ledger,
+
     transaction: &Transaction,
 
     program_id: ProgramId,
@@ -436,7 +438,7 @@ pub(super) fn program_transaction_activity(
 
         "type": transaction_kind(transaction),
 
-        "program": match transaction {AuthorizedProgramEnvelope::Program(tx) if !is_coin_transfer(&tx.call)=>Some(program_activity_response(tx,program_id)),_=>None},
+        "program": match transaction {AuthorizedProgramEnvelope::Program(tx) if !is_coin_transfer(&tx.call)=>Some(program_activity_response(ledger,tx,program_id)),_=>None},
 
         "direction": direction,
 
@@ -474,7 +476,7 @@ pub(super) fn explorer_transaction_response(
             "block_hash": null,
             "confirmations": 0,
             "size_bytes": size_bytes,
-            "transaction": transaction_response(&transaction, None),
+            "transaction": transaction_response(ledger, &transaction, None),
         }));
     };
 
@@ -525,6 +527,8 @@ pub(super) fn explorer_transaction_response(
 
         "transaction": transaction_response(
 
+            ledger,
+
             &transaction,
 
             Some(protocol_burn),
@@ -535,13 +539,15 @@ pub(super) fn explorer_transaction_response(
 }
 
 pub(super) fn transaction_response(
+    ledger: &Ledger,
+
     transaction: &Transaction,
 
     protocol_burn: Option<Zeno>,
 ) -> serde_json::Value {
     match transaction {
         AuthorizedProgramEnvelope::Program(program) => {
-            program_transaction_response(program, protocol_burn)
+            program_transaction_response(ledger, program, protocol_burn)
         }
     }
 }
@@ -630,6 +636,8 @@ pub(super) fn status_response(
 
         "total_burned": ledger.state().coin().total_burned.as_zeno(),
 
+        "max_live_supply": kernel::consensus::MAX_LIVE_COIN_SUPPLY.as_zeno(),
+
         "supply": ledger
 
               .state()
@@ -674,7 +682,7 @@ pub(super) fn stored_block_response(
 ) -> Result<serde_json::Value, String> {
     let burns = super::journal::protocol_burns(database, ledger, block)?;
 
-    block_response_with_burns(block, burns)
+    block_response_with_burns(ledger, block, burns)
 }
 
 #[cfg(test)]
@@ -684,10 +692,14 @@ pub(super) fn block_response(ledger: &Ledger, block: &Block) -> Result<serde_jso
         .program_call_protocol_burns_for_block(block)
         .ok_or("transaction execution receipts are missing")?;
 
-    block_response_with_burns(block, burns)
+    block_response_with_burns(ledger, block, burns)
 }
 
-fn block_response_with_burns(block: &Block, burns: Vec<Zeno>) -> Result<serde_json::Value, String> {
+fn block_response_with_burns(
+    ledger: &Ledger,
+    block: &Block,
+    burns: Vec<Zeno>,
+) -> Result<serde_json::Value, String> {
     let gross_subsidy = block
         .emission()
         .map_or(Zeno::from_zeno(0), |emission| emission.subsidy);
@@ -731,6 +743,8 @@ fn block_response_with_burns(block: &Block, burns: Vec<Zeno>) -> Result<serde_js
                     .len(),
 
                 "transaction": transaction_response(
+
+                    ledger,
 
                     &transaction,
 
@@ -852,6 +866,7 @@ fn program_account_asset_share_page(
             serde_json::json!({
                 "id": share.to_string(),
                 "asset": asset.to_string(),
+                "decimals": asset_decimals(ledger, asset),
                 "amount": value.amount.to_string(),
             })
         })
@@ -881,6 +896,7 @@ pub(super) fn program_account_assets(
             "program_id": 0,
             "asset": asset.to_string(),
             "name": record.metadata.name,
+            "decimals": record.metadata.decimals,
             "max_supply": record.metadata.max_supply.to_string(),
             "mint": record.supply.to_string(),
             "supply": record.supply.to_string(),
@@ -919,7 +935,7 @@ pub(super) fn program_asset_response(
             return Err("invalid program asset query".into());
         }
         return Ok(
-            serde_json::json!({"program_id":0,"asset":asset.to_string(),"name":record.metadata.name,"max_supply":record.metadata.max_supply.to_string(),"supply":record.supply.to_string(),"total_minted":record.total_minted.to_string(),"total_burned":record.total_burned.to_string(),"creator":asset_owner_response(record.metadata.creator),"mint_authority":asset_authority_response(record.metadata.mint_authority),"mint_nonce":record.mint_nonce}),
+            serde_json::json!({"program_id":0,"asset":asset.to_string(),"name":record.metadata.name,"decimals":record.metadata.decimals,"max_supply":record.metadata.max_supply.to_string(),"supply":record.supply.to_string(),"total_minted":record.total_minted.to_string(),"total_burned":record.total_burned.to_string(),"creator":asset_owner_response(record.metadata.creator),"mint_authority":asset_authority_response(record.metadata.mint_authority),"mint_nonce":record.mint_nonce}),
         );
     }
 
@@ -946,6 +962,7 @@ pub(super) fn program_asset_response(
         return Ok(serde_json::json!({
             "monetary_program": 0,
             "asset": asset.to_string(),
+            "decimals": record.metadata.decimals,
             "program_id": kernel::crypto::program_id_to_string(&program_id),
             "balance": balance.to_string(),
             "share_count": share_count,
@@ -1005,7 +1022,9 @@ pub(super) fn parse_asset_account_cursor(
     ),
     String,
 > {
-    if cursor.len() != 128 || !cursor.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    // The generator concatenates a 64-character asset hash and a canonical
+    // decimal u64 share ID, whose suffix occupies between one and 20 bytes.
+    if !(65..=84).contains(&cursor.len()) || !cursor.is_ascii() {
         return Err("invalid asset share cursor".into());
     }
     let (asset, share) = cursor.split_at(64);
@@ -1016,6 +1035,8 @@ pub(super) fn parse_asset_account_cursor(
 }
 
 fn program_transaction_response(
+    ledger: &Ledger,
+
     tx: &kernel::program::AuthorizedProgramInvocation,
 
     burn: Option<Zeno>,
@@ -1046,19 +1067,19 @@ fn program_transaction_response(
     let instruction = match decode_program(&tx.call) {
         Ok(DecodedProgramCall::Asset(call)) => match call {
             AssetCall::Register(v) => {
-                serde_json::json!({"type":"register","name":v.name,"max_supply":v.max_supply.to_string(),"initial_mint":v.initial_mint.to_string(),"mint_authority":asset_authority_response(v.mint_authority),"nonce":v.nonce})
+                serde_json::json!({"type":"register","name":v.name,"decimals":v.decimals,"max_supply":v.max_supply.to_string(),"initial_mint":v.initial_mint.to_string(),"mint_authority":asset_authority_response(v.mint_authority),"nonce":v.nonce})
             }
 
             AssetCall::Mint(v) => {
-                serde_json::json!({"type":"mint","asset":v.asset.to_string(),"nonce":v.nonce,"recipient":asset_owner_response(v.recipient),"amount":v.amount.to_string()})
+                serde_json::json!({"type":"mint","asset":v.asset.to_string(),"decimals":asset_decimals(ledger,v.asset),"nonce":v.nonce,"recipient":asset_owner_response(v.recipient),"amount":v.amount.to_string()})
             }
 
             AssetCall::Transfer(v) => {
-                serde_json::json!({"type":"transfer","asset":v.asset.to_string(),"inputs":v.inputs.iter().map(ToString::to_string).collect::<Vec<_>>(),"outputs":v.outputs.iter().map(|o|serde_json::json!({"recipient":asset_owner_response(o.recipient),"amount":o.amount.to_string()})).collect::<Vec<_>>()})
+                serde_json::json!({"type":"transfer","asset":v.asset.to_string(),"decimals":asset_decimals(ledger,v.asset),"inputs":v.inputs.iter().map(ToString::to_string).collect::<Vec<_>>(),"outputs":v.outputs.iter().map(|o|serde_json::json!({"recipient":asset_owner_response(o.recipient),"amount":o.amount.to_string()})).collect::<Vec<_>>()})
             }
 
             AssetCall::Burn(v) => {
-                serde_json::json!({"type":"burn","asset":v.asset.to_string(),"inputs":v.inputs.iter().map(ToString::to_string).collect::<Vec<_>>(),"amount":v.amount.to_string(),"output":v.output.to_string()})
+                serde_json::json!({"type":"burn","asset":v.asset.to_string(),"decimals":asset_decimals(ledger,v.asset),"inputs":v.inputs.iter().map(ToString::to_string).collect::<Vec<_>>(),"amount":v.amount.to_string(),"output":v.output.to_string()})
             }
         },
 
@@ -1066,10 +1087,6 @@ fn program_transaction_response(
 
         Ok(DecodedProgramCall::Vm(id)) => {
             serde_json::json!({"type":"vm_call","deployed_program_id":hex::encode(id)})
-        }
-
-        Ok(DecodedProgramCall::Shielded(shielded)) => {
-            serde_json::json!({"type":"shielded_transfer","shielded":shielded_public_summary(&shielded)})
         }
 
         Err(_) => serde_json::Value::Null,
@@ -1091,16 +1108,13 @@ pub(super) fn program_recipients(tx: &kernel::program::AuthorizedProgramInvocati
             v.outputs.iter().map(|o| o.recipient).collect()
         }
 
-        Ok(DecodedProgramCall::Shielded(transaction)) => transaction
-            .transparent_output
-            .map(|(_, recipient)| vec![recipient])
-            .unwrap_or_default(),
-
         _ => vec![],
     }
 }
 
 fn program_activity_response(
+    ledger: &Ledger,
+
     tx: &kernel::program::AuthorizedProgramInvocation,
 
     program_id: ProgramId,
@@ -1113,25 +1127,33 @@ fn program_activity_response(
         script::execute::{DecodedProgramCall, decode_program},
     };
 
-    let mut shielded_summary = None;
-    let (operation, asset, amount) = match decode_program(&tx.call) {
+    let (operation, asset, amount, decimals) = match decode_program(&tx.call) {
         Ok(DecodedProgramCall::Asset(AssetCall::Register(v))) => {
-            let asset = Metadata::new(
+            let asset = Metadata::with_decimals(
                 v.name,
                 v.max_supply,
                 Owner::Program(tx.signer),
                 v.mint_authority,
+                v.decimals,
             )
             .and_then(|m| AssetContract::derive(&m, v.nonce))
             .map(|a| a.to_string())
             .unwrap_or_default();
 
-            ("register", asset, v.initial_mint.as_units())
+            (
+                "register",
+                asset,
+                v.initial_mint.as_units(),
+                Some(v.decimals),
+            )
         }
 
-        Ok(DecodedProgramCall::Asset(AssetCall::Mint(v))) => {
-            ("mint", v.asset.to_string(), v.amount.as_units())
-        }
+        Ok(DecodedProgramCall::Asset(AssetCall::Mint(v))) => (
+            "mint",
+            v.asset.to_string(),
+            v.amount.as_units(),
+            asset_decimals(ledger, v.asset),
+        ),
 
         Ok(DecodedProgramCall::Asset(AssetCall::Transfer(v))) => {
             let amount = v
@@ -1146,58 +1168,42 @@ fn program_activity_response(
                 })
                 .fold(0_u64, |sum, o| sum.saturating_add(o.amount.as_units()));
 
-            ("transfer", v.asset.to_string(), amount)
-        }
-
-        Ok(DecodedProgramCall::Asset(AssetCall::Burn(v))) => {
-            ("burn", v.asset.to_string(), v.amount.as_units())
-        }
-
-        Ok(DecodedProgramCall::XpqTransfer) => ("xpq_transfer", String::new(), 0),
-
-        Ok(DecodedProgramCall::Vm(id)) => ("vm_call", hex::encode(id), 0),
-
-        Ok(DecodedProgramCall::Shielded(shielded)) => {
-            shielded_summary = Some(shielded_public_summary(&shielded));
             (
-                "shielded_transfer",
-                shielded.asset.to_string(),
-                u64::try_from(shielded.transparent_delta.unsigned_abs()).unwrap_or(u64::MAX),
+                "transfer",
+                v.asset.to_string(),
+                amount,
+                asset_decimals(ledger, v.asset),
             )
         }
 
-        Err(_) => ("invalid", String::new(), 0),
+        Ok(DecodedProgramCall::Asset(AssetCall::Burn(v))) => (
+            "burn",
+            v.asset.to_string(),
+            v.amount.as_units(),
+            asset_decimals(ledger, v.asset),
+        ),
+
+        Ok(DecodedProgramCall::XpqTransfer) => ("xpq_transfer", String::new(), 0, None),
+
+        Ok(DecodedProgramCall::Vm(id)) => ("vm_call", hex::encode(id), 0, None),
+
+        Err(_) => ("invalid", String::new(), 0, None),
     };
 
-    serde_json::json!({"program_id":tx.call.program.0,"opcode":tx.call.opcode,"operation":operation,"asset":asset,"amount":amount.to_string(),"shielded":shielded_summary})
+    serde_json::json!({"program_id":tx.call.program.0,"opcode":tx.call.opcode,"operation":operation,"asset":asset,"decimals":decimals,"amount":amount.to_string()})
 }
 
-fn shielded_public_summary(
-    transaction: &kernel::shielded::ShieldedTransaction,
-) -> serde_json::Value {
-    serde_json::json!({
-        "format_version": transaction.format_version,
-        "asset": hex::encode(transaction.asset.as_bytes()),
-        "anchor": hex::encode(transaction.anchor.as_bytes()),
-        "nullifiers": transaction.nullifiers.iter().map(|value| hex::encode(value.as_hash().as_bytes())).collect::<Vec<_>>(),
-        "outputs": transaction.outputs.iter().map(|value| hex::encode(value.as_hash().as_bytes())).collect::<Vec<_>>(),
-        "transparent_inputs": transaction.transparent_inputs.iter().map(ToString::to_string).collect::<Vec<_>>(),
-        "transparent_output": transaction.transparent_output.map(|(amount, recipient)| serde_json::json!({
-            "amount": amount.to_string(),
-            "recipient": asset_owner_response(recipient),
-        })),
-        "transparent_delta": transaction.transparent_delta.to_string(),
-        "ciphertext_bytes": transaction.encrypted_outputs.iter().map(|note| note.ciphertext.len()).sum::<usize>(),
-        "proof_bytes": transaction.proof.len(),
-        "xpq_fee_payment": transaction.xpq_fee_payment.as_deref().map(|fee| serde_json::json!({
-            "asset": hex::encode(fee.asset.as_bytes()),
-            "anchor": hex::encode(fee.anchor.as_bytes()),
-            "nullifiers": fee.nullifiers.len(),
-            "outputs": fee.outputs.len(),
-            "transparent_delta": fee.transparent_delta.to_string(),
-            "proof_bytes": fee.proof.len(),
-        })),
-    })
+fn asset_decimals(
+    ledger: &Ledger,
+    asset: extension::asset_program::asset::AssetContract,
+) -> Option<u8> {
+    ledger
+        .state()
+        .extensions()
+        .assets
+        .records()
+        .get(&asset)
+        .map(|record| record.metadata.decimals)
 }
 
 fn program_asset_summaries(

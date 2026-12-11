@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, VecDeque},
     io,
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, ToSocketAddrs},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, ToSocketAddrs},
     sync::{Condvar, Mutex, mpsc},
     time::{Duration, Instant},
 };
@@ -41,6 +41,18 @@ impl SyncGate {
         *active += 1;
         Ok(SyncPermit { gate: self })
     }
+
+    fn try_acquire(&self) -> Result<Option<SyncPermit<'_>>, String> {
+        let mut active = self
+            .active
+            .lock()
+            .map_err(|_| "peer sync gate lock is poisoned")?;
+        if *active >= self.limit {
+            return Ok(None);
+        }
+        *active += 1;
+        Ok(Some(SyncPermit { gate: self }))
+    }
 }
 
 struct SyncPermit<'a> {
@@ -60,14 +72,62 @@ impl Drop for SyncPermit<'_> {
 }
 
 pub(super) const MAX_CONCURRENT_SYNC_SESSIONS: usize = 2;
+const P2P_TOTAL_SESSION_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
+/// Bounds the total lifetime of an inbound session. A socket read timeout is
+/// not sufficient here because a peer can keep `read_exact` alive by dribbling
+/// one byte before every per-read timeout expires.
+struct SessionDeadline {
+    stop: Option<mpsc::Sender<()>>,
+    watcher: Option<thread::JoinHandle<()>>,
+}
+
+impl SessionDeadline {
+    fn arm(stream: &TcpStream, timeout: Duration) -> io::Result<Self> {
+        let watched = stream.try_clone()?;
+        let (stop, cancelled) = mpsc::channel();
+        let watcher = thread::spawn(move || {
+            if session_deadline_expired(&cancelled, timeout) {
+                let _ = watched.shutdown(Shutdown::Both);
+            }
+        });
+        Ok(Self {
+            stop: Some(stop),
+            watcher: Some(watcher),
+        })
+    }
+}
+
+fn session_deadline_expired(cancelled: &mpsc::Receiver<()>, timeout: Duration) -> bool {
+    cancelled.recv_timeout(timeout).is_err()
+}
+
+impl Drop for SessionDeadline {
+    fn drop(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        if let Some(watcher) = self.watcher.take() {
+            let _ = watcher.join();
+        }
+    }
+}
 
 pub(super) fn serve_p2p(path: Option<&str>, listen: &str) -> Result<(), String> {
     let database = database_path(path);
     load_or_initialize(&database)?;
-    serve_p2p_database(database, listen)
+    serve_p2p_database(
+        database,
+        listen,
+        Arc::new(SyncGate::new(MAX_CONCURRENT_SYNC_SESSIONS)),
+    )
 }
 
-pub(super) fn serve_p2p_database(database: PathBuf, listen: &str) -> Result<(), String> {
+pub(super) fn serve_p2p_database(
+    database: PathBuf,
+    listen: &str,
+    sync_gate: Arc<SyncGate>,
+) -> Result<(), String> {
     let listeners = bind_p2p_listeners(listen).map_err(|error| format!("bind P2P: {error}"))?;
     let bound = listeners
         .iter()
@@ -75,7 +135,7 @@ pub(super) fn serve_p2p_database(database: PathBuf, listen: &str) -> Result<(), 
         .map(|address| address.to_string())
         .collect::<Vec<_>>()
         .join(", ");
-    println!("p2p: {bound}");
+    super::mining::log_info(format!("p2p: {bound}"));
     let active = Arc::new(AtomicUsize::new(0));
     let active_by_ip = Arc::new(Mutex::new(std::collections::BTreeMap::new()));
     let rejected_until = Arc::new(Mutex::new(BTreeMap::<IpAddr, (u32, Instant)>::new()));
@@ -173,8 +233,18 @@ pub(super) fn serve_p2p_database(database: PathBuf, listen: &str) -> Result<(), 
                 let active = Arc::clone(&active);
                 let active_by_ip = Arc::clone(&active_by_ip);
                 let rejected_until = Arc::clone(&rejected_until);
+                let sync_gate = Arc::clone(&sync_gate);
                 thread::spawn(move || {
-                    let should_cooldown = handle_inbound_peer(&database, stream);
+                    let should_cooldown =
+                        match SessionDeadline::arm(&stream, P2P_TOTAL_SESSION_TIMEOUT) {
+                            Ok(_deadline) => handle_inbound_peer(&database, stream, &sync_gate),
+                            Err(error) => {
+                                super::mining::log_node(format!(
+                                    "node: configure inbound session deadline: {error}"
+                                ));
+                                false
+                            }
+                        };
                     if should_cooldown
                         && let Some(ip) = peer_ip
                         && let Ok(mut cooldowns) = rejected_until.lock()
@@ -250,13 +320,20 @@ fn can_fall_back_to_separate_families(error: &io::Error) -> bool {
     )
 }
 
-pub(super) fn handle_inbound_peer(database: &Path, mut stream: TcpStream) -> bool {
+pub(super) fn handle_inbound_peer(
+    database: &Path,
+    mut stream: TcpStream,
+    sync_gate: &SyncGate,
+) -> bool {
     let address = stream
         .peer_addr()
         .map_or_else(|_| "unknown".into(), |value| value.to_string());
     match exchange_handshake(database, &mut stream).and_then(|exchange| {
         let outcome = serve_peer_requests(database, &mut stream, &exchange.session_ledger)?;
         if let PeerSessionOutcome::ReverseSync(inventory) = outcome {
+            let _sync_permit = sync_gate
+                .try_acquire()?
+                .ok_or("inbound peer sync capacity exhausted")?;
             let peer = handshake_from_inventory(&exchange.peer, &inventory);
             let sync = synchronize_headers(database, &mut stream, &peer)?;
             if sync.preferred {
@@ -341,9 +418,9 @@ pub(super) fn run_network(
     let database = database_path(path);
     load_or_initialize(&database)?;
     let sync_gate = Arc::new(SyncGate::new(MAX_CONCURRENT_SYNC_SESSIONS));
-    start_peer_supervisor(database.clone(), peers.to_vec(), sync_gate);
+    start_peer_supervisor(database.clone(), peers.to_vec(), Arc::clone(&sync_gate));
     println!("outbound_peers: {}", peers.len());
-    serve_p2p_database(database, listen)
+    serve_p2p_database(database, listen, sync_gate)
 }
 
 pub(super) fn start_peer_supervisor(
@@ -1220,6 +1297,33 @@ pub(super) fn peer_store_lock() -> Result<&'static Mutex<()>, String> {
 #[cfg(test)]
 mod connection_tests {
     use super::*;
+
+    #[test]
+    fn session_deadline_can_be_cancelled_or_expire() {
+        let (stop, cancelled) = mpsc::channel();
+        stop.send(()).unwrap();
+        assert!(!session_deadline_expired(
+            &cancelled,
+            Duration::from_secs(1)
+        ));
+
+        let (_stop, cancelled) = mpsc::channel();
+        assert!(session_deadline_expired(
+            &cancelled,
+            Duration::from_millis(1)
+        ));
+    }
+
+    #[test]
+    fn sync_gate_rejects_when_full_and_releases_capacity() {
+        let gate = SyncGate::new(2);
+        let first = gate.try_acquire().unwrap().expect("first permit");
+        let second = gate.try_acquire().unwrap().expect("second permit");
+        assert!(gate.try_acquire().unwrap().is_none());
+        drop(first);
+        assert!(gate.try_acquire().unwrap().is_some());
+        drop(second);
+    }
 
     #[test]
     fn outbound_slots_skip_duplicates_active_and_cooling_peers() {

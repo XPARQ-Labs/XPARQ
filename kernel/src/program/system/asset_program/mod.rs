@@ -93,6 +93,8 @@ fn validate(call: AssetCall) -> Result<AssetCall, ProgramError> {
         AssetCall::Register(register) => {
             asset::validate_asset_name(&register.name)
                 .map_err(|_| ProgramError::InvalidMetadata)?;
+            asset::validate_asset_decimals(register.decimals)
+                .map_err(|_| ProgramError::InvalidMetadata)?;
             if register.max_supply.is_zero() || register.initial_mint.is_zero() {
                 return Err(ProgramError::ZeroAmount);
             }
@@ -141,6 +143,36 @@ mod tests {
         call::{ProgramCall, SystemProgramId},
         execute::{DecodedProgramCall, decode_program},
     };
+
+    #[test]
+    fn registration_validates_permanent_asset_precision() {
+        let register = Register {
+            name: "PRECISION".into(),
+            decimals: asset::MAX_ASSET_DECIMALS,
+            max_supply: asset::Unit::from_units(100),
+            initial_mint: asset::Unit::from_units(1),
+            mint_authority: Owner::Program(crypto::ProgramId::ZERO),
+            nonce: 1,
+        };
+        assert_eq!(
+            decode(
+                AssetOpcode::Register as u8,
+                &borsh::to_vec(&register).unwrap()
+            ),
+            Ok(AssetCall::Register(register.clone())),
+        );
+        let invalid = Register {
+            decimals: asset::MAX_ASSET_DECIMALS + 1,
+            ..register
+        };
+        assert_eq!(
+            decode(
+                AssetOpcode::Register as u8,
+                &borsh::to_vec(&invalid).unwrap()
+            ),
+            Err(ProgramError::InvalidMetadata),
+        );
+    }
 
     #[test]
     fn decodes_typed_mint_and_rejects_invalid_calls() {
@@ -196,7 +228,7 @@ mod tests {
         );
         transfer.truncate(crypto::HASH_SIZE);
         transfer.extend_from_slice(&1_u32.to_le_bytes());
-        transfer.extend_from_slice(&[0; crypto::HASH_SIZE]);
+        transfer.extend_from_slice(&[0; asset::Share::SIZE]);
         transfer.extend_from_slice(&((MAX_ASSET_OUTPUTS + 1) as u32).to_le_bytes());
         assert_eq!(
             decode(AssetOpcode::Transfer as u8, &transfer),
@@ -207,7 +239,7 @@ mod tests {
     #[test]
     fn rejects_zero_output_and_duplicate_inputs() {
         let asset = asset::AssetContract::from_bytes([1; crypto::HASH_SIZE]);
-        let share = asset::Share::from_bytes([2; crypto::HASH_SIZE]);
+        let share = asset::Share::from_sequence(2);
         let recipient = crypto::ProgramId::from_bytes([3; crypto::PROGRAM_ID_SIZE]);
         let transfer = Transfer {
             asset,

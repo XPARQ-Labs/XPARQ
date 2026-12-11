@@ -86,7 +86,7 @@
     },
     "/program/deploy/quote": {
       "post": {
-        "summary": "Quote the next-block deploy burn and authorization commitment before signing (chain-spec 7 16-byte salted authorization)",
+        "summary": "Quote the next-block deploy burn and canonical authorization commitment before signing",
         "requestBody": {
           "required": true,
           "content": {
@@ -109,31 +109,6 @@
         "description": "Request bytes are a draft AuthorizedDeployProgram before signing. Burn is in raw XPQ units; submission revalidates the quote."
       }
     },
-    "/program/shielded-quote": {
-      "post": {
-        "summary": "Quote the next-block shielded transaction miner fee and protocol burn",
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/octet-stream": {
-              "schema": {
-                "type": "string",
-                "format": "binary"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Total XPQ fee and burn, protocol burn, minimum relay fee, transaction size, next height and tip hash"
-          },
-          "400": {
-            "description": "Invalid shielded quote transaction"
-          }
-        },
-        "description": "Request bytes are a canonical Borsh AuthorizedProgramEnvelope containing a draft shielded transaction. Uses current consensus state to preview the exact protocol burn; submission revalidates the quote."
-      }
-    },
     "/program/balance/{program_id}": {
       "get": {
         "summary": "Get account balances",
@@ -144,7 +119,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Coin balance and Program asset summaries with aggregate balance and share count; asset shares are not embedded"
+            "description": "Coin balance and Program asset summaries with immutable decimals (0–19, creation default 0), raw integer unit balance and share count; asset shares are not embedded"
           }
         }
       }
@@ -165,13 +140,13 @@
           {
             "name": "asset_after",
             "in": "query",
-            "schema": { "type": "string", "pattern": "^[0-9a-fA-F]{128}$" },
-            "description": "Exclusive asset-and-share cursor from next_asset_cursor."
+            "schema": { "type": "string", "pattern": "^[0-9a-fA-F]{64}(0|[1-9][0-9]{0,19})$" },
+            "description": "Exclusive cursor from next_asset_cursor: 64-character asset hash followed by a canonical decimal u64 share ID."
           }
         ],
         "responses": {
           "200": {
-            "description": "program_id, policy, nullable state_value, total/coin_balance in zeno, paginated utxos/coins and asset_shares, next_utxo_cursor, next_asset_cursor, utxo_snapshot and program_assets summaries"
+            "description": "program_id, policy, nullable state_value, total/coin_balance in zeno, paginated utxos/coins and asset_shares, next_utxo_cursor, next_asset_cursor, utxo_snapshot and program_assets summaries with immutable decimals and raw integer unit balances"
           }
         }
       }
@@ -185,8 +160,8 @@
           {
             "name": "utxo_after",
             "in": "query",
-            "schema": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" },
-            "description": "Exclusive coin share cursor from next_utxo_cursor."
+            "schema": { "type": "string", "pattern": "^(0|[1-9][0-9]{0,19})$" },
+            "description": "Exclusive canonical decimal u64 coin share cursor from next_utxo_cursor."
           },
           {
             "name": "utxo_offset",
@@ -213,7 +188,8 @@
             "required": true,
             "schema": {
               "type": "string",
-              "pattern": "^[0-9a-f]{64}$"
+              "pattern": "^(0|[1-9][0-9]{0,19})$",
+              "description": "Canonical decimal u64 coin share ID."
             }
           }
         ],
@@ -279,7 +255,7 @@
             "description": "Invalid Program quote request"
           }
         },
-        "description": "Verifies chain-spec 7 envelope authorization (16-byte salt, public key, signature) and previews asset/program storage growth, shared VM fuel, and contract-owned monetary effects. VM quotes check payment input ownership/conservation and contract balances; exact wallet payment burn is not checked."
+        "description": "Verifies canonical envelope authorization and previews asset/program storage growth, shared VM fuel, and contract-owned monetary effects. Asset registration includes the permanent decimals byte (0–19, creation default 0); monetary values are raw integer units. VM quotes check payment input ownership/conservation and contract balances; exact wallet payment burn is not checked."
       }
     },
     "/program/asset/{asset}": {
@@ -292,7 +268,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Canonical kernel-owned asset metadata"
+            "description": "Canonical kernel-owned asset metadata including immutable decimals (0–19, creation default 0), max_supply, supply, total_minted, total_burned as raw integer unit strings, and mint_nonce"
           }
         }
       }
@@ -316,13 +292,13 @@
           {
             "name": "after",
             "in": "query",
-            "schema": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" },
-            "description": "Exclusive share cursor from next_cursor."
+            "schema": { "type": "string", "pattern": "^(0|[1-9][0-9]{0,19})$" },
+            "description": "Exclusive canonical decimal u64 asset share cursor from next_cursor."
           }
         ],
         "responses": {
           "200": {
-            "description": "Raw unit balance, total share_count, a bounded shares page, and nullable next_cursor"
+            "description": "Immutable asset decimals (0–19), raw integer unit balance, total share_count, a bounded shares page, and nullable next_cursor"
           }
         }
       }
@@ -368,7 +344,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Program activity"
+            "description": "Program activity; asset operations include the asset's immutable decimals and amount as a raw integer unit string"
           }
         }
       }

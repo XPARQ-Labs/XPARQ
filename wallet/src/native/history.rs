@@ -102,11 +102,9 @@ pub(super) fn print_history_page(mut history: ProgramHistoryResponse) -> Option<
                     program["asset"].as_str().unwrap_or("-")
                 );
                 let amount = program["amount"].as_str().unwrap_or("0");
-                let display = super::cli::format_asset_amount(
-                    amount,
-                    extension::asset_program::asset::ASSET_DECIMALS,
-                )
-                .unwrap_or_else(|_| "invalid amount".into());
+                let display = super::program::response_decimals(&program)
+                    .and_then(|decimals| super::cli::format_asset_amount(amount, decimals))
+                    .unwrap_or_else(|_| "invalid amount".into());
                 println!("  Asset Amount: {display}");
             }
         }

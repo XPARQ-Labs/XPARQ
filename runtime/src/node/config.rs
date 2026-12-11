@@ -67,7 +67,7 @@ impl RunConfig {
                         .map_err(|_| "--minimum-chain-weight exceeds u64")?;
                 }
                 "--nat-traversal" => nat_traversal = true,
-                option => return Err(format!("unknown node run option `{option}`")),
+                option => return Err(format!("unknown xparq run option `{option}`")),
             }
             index += 1;
         }
@@ -105,13 +105,17 @@ pub(super) fn configure_public_address(config: &RunConfig) -> Result<(), String>
                                 .take(MAX_DISCOVERED_PEERS)
                                 .collect();
                             if let Err(error) = replace_advertised_dns_ips(&address, &public) {
-                                eprintln!("node: refresh DDNS advertisement: {error}");
+                                crate::node::log_node(format!(
+                                    "node: refresh DDNS advertisement: {error}"
+                                ));
                             }
                         }
                         Err(error) => {
                             // Do not continue announcing potentially obsolete IP fallbacks.
                             let _ = replace_advertised_dns_ips(&address, &[]);
-                            eprintln!("node: resolve advertised DDNS endpoint: {error}");
+                            crate::node::log_node(format!(
+                                "node: resolve advertised DDNS endpoint: {error}"
+                            ));
                         }
                     }
                     thread::sleep(Duration::from_secs(60));
@@ -131,22 +135,24 @@ pub(super) fn configure_public_address(config: &RunConfig) -> Result<(), String>
         return Err("NAT gateway returned a non-public address".into());
     }
     set_advertised_peer(Some(mapping.public_addr.into()))?;
-    println!(
+    crate::node::log_info(format!(
         "nat: mapped public_addr={} lease_secs={}",
         mapping.public_addr,
         mapping.lease.as_secs()
-    );
+    ));
     thread::spawn(move || {
         loop {
             thread::sleep(mapping.lease / 2);
             match crate::nat::map_tcp_listener(listener, DEFAULT_NAT_LEASE) {
                 Ok(refreshed) if is_admissible_discovered_peer(&refreshed.public_addr) => {
                     if let Err(error) = set_advertised_peer(Some(refreshed.public_addr.into())) {
-                        eprintln!("node: update NAT public address: {error}");
+                        crate::node::log_node(format!("node: update NAT public address: {error}"));
                     }
                 }
-                Ok(_) => eprintln!("node: NAT refresh returned a non-public address"),
-                Err(error) => eprintln!("node: NAT mapping refresh failed: {error}"),
+                Ok(_) => crate::node::log_node("node: NAT refresh returned a non-public address"),
+                Err(error) => {
+                    crate::node::log_node(format!("node: NAT mapping refresh failed: {error}"))
+                }
             }
         }
     });
@@ -225,13 +231,15 @@ pub(super) fn print_network_info() -> Result<(), String> {
     );
     println!("p2p_protocol: {P2P_PROTOCOL_VERSION}");
     println!("pow: {}", kernel::consensus::POW_ALGORITHM);
+    println!("mining_mode: {}", crate::miner::MINING_MODE);
+    println!("verification_mode: light");
     println!("difficulty: {}", kernel::consensus::DIFFICULTY_ALGORITHM);
     Ok(())
 }
 
 pub(super) fn print_help() {
     println!(
-        "node run [--data PATH] [--p2p ADDRESS] [--rpc ADDRESS] [--peer ADDRESS]... [--miner PROGRAM_ID] [--minimum-chain-work HEX] [--minimum-chain-weight DECIMAL] [--public-addr ADDRESS | --nat-traversal]\nnode network [data-dir] [listen-address] [peer-address...]\nnode rpc [data-dir] [listen-address]\nnode p2p-listen [data-dir] [listen-address]\nnode peer [data-dir] <peer-address>\nnode info\nnode peers [data-dir]\nnode check [data-dir]\nnode program-account [data-dir] <program-id>\nnode mempool [data-dir]\nnode mine-block [data-dir] <miner-program-id>\nnode submit-transaction [data-dir] <transaction-hex>\nnode submit-deploy [data-dir] <authorized-deploy-hex>\nnode submit-block [data-dir] <block-hex>\nnode version\n\nSet XPARQ_RPC_LISTEN to override the default RPC listener; --rpc takes precedence. Set XPARQ_MINING_THREADS to choose 1-8 CPU mining workers; each worker uses 128 MiB of PoW memory."
+        "xparq run [--data PATH] [--p2p ADDRESS] [--rpc ADDRESS] [--peer ADDRESS]... [--miner PROGRAM_ID] [--minimum-chain-work HEX] [--minimum-chain-weight DECIMAL] [--public-addr ADDRESS | --nat-traversal]\nxparq network [data-dir] [listen-address] [peer-address...]\nxparq rpc [data-dir] [listen-address]\nxparq p2p-listen [data-dir] [listen-address]\nxparq peer [data-dir] <peer-address>\nxparq info\nxparq peers [data-dir]\nxparq check [data-dir]\nxparq program-account [data-dir] <program-id>\nxparq mempool [data-dir]\nxparq mine-block [data-dir] <miner-program-id>\nxparq submit-transaction [data-dir] <transaction-hex>\nxparq submit-deploy [data-dir] <authorized-deploy-hex>\nxparq submit-block [data-dir] <block-hex>\nxparq send --to PROGRAM_ID --amount XPQ [--wallet PATH] [--rpc ADDRESS] [--offline]\nxparq scan addr <PROGRAM_ID> [--rpc ADDRESS]\nxparq scan hash <TRANSACTION_HASH> [--rpc ADDRESS]\nxparq wallet <wallet-command> [wallet-options]\nxparq new | restore | program-id | balance | history | utxos | consolidate | program-*\nxparq version\n\nSet XPARQ_RPC_LISTEN to override the default RPC listener; --rpc takes precedence. Set XPARQ_RPC to override the default wallet RPC. Set XPARQ_MINING_THREADS to choose 1-8 CPU mining workers. Mining always uses RandomX fast mode with a shared 2080 MiB dataset plus a 256 MiB cache. Each mining worker adds a 2 MiB scratchpad; node memory is additional. Block verification, synchronization and replay automatically use light mode with a shared 256 MiB cache. There is no mining mode setting or fallback to light mining."
     );
 }
 

@@ -63,19 +63,21 @@ accounting is checked every time, and snapshot restore forces deep asset and coi
 audits. Summaries are excluded from canonical encoding and state equality.
 
 
-
 Synchronization, snapshot restoration, startup body replay and scratch recovery
-reuse one Argon2 working buffer per batch through the shared admission checks.
+reuse a light RandomX context per batch through the shared admission checks.
 Body replay uses `apply_block_with_pow_memory`; snapshot restoration uses
-`validate_block_for_apply_with_memory`. Each block still
-gets full structural, linkage, difficulty, PoW, authorization and ledger checks.
-Header verification and body application continue to verify PoW independently.
-The buffer is allocated lazily in sync/replay/restore and released after the batch;
-recovery also reuses its header-validation buffer for body application.
+`validate_block_for_apply_with_memory`. Each block still receives structural,
+linkage, difficulty, PoW-key, PoW, authorization and ledger checks. Header
+verification and body application continue to verify PoW independently. Contexts
+initialize their roughly 256 MiB cache lazily and can reuse it while the key is
+unchanged. Recovery also reuses its header-validation context for body application.
 
-The kernel rejects buffers whose size differs from the consensus parameter.
-Argon2 remains 128 MiB, one iteration, one lane. Hash outputs, consensus rules,
-chain-spec identity and database encoding are unchanged by these optimizations.
+[RandomX](RANDOMX.md) replaces the earlier 128 MiB Argon2id engine in chain-spec
+10. This changes consensus outputs, header encoding and chain identity. Its
+additional 32 header bytes count toward block weight and archival burn, with
+the same per-byte rate and accounting formulas. The allocation optimization
+and the algorithm migration are separate changes; the historical Argon2
+measurements below do not measure RandomX.
 
 ## Reproduce the measurements
 
@@ -92,7 +94,8 @@ cargo test -p kernel --release --lib --locked --offline \
   benchmark_asset_clone_and_sparse_journal -- --ignored --nocapture
 ```
 
-Earlier release runs on an Intel Core i7-8550U produced:
+Historical release runs on an Intel Core i7-8550U, before the RandomX migration,
+produced:
 
 | Workload | Previous allocation/copy path | Optimized path |
 | --- | ---: | ---: |
@@ -171,8 +174,8 @@ existing behavior. The linked notes describe safety, memory cost and benchmarks.
 ## Verification and remaining costs
 
 `kernel/tests/cpu_validation.rs` checks fresh/reused hash equality after switching
-headers, identical ledger bytes through both admission paths, invalid PoW and
-wrong-sized buffer rejection, and atomic failures for invalid state roots and
+headers, identical ledger bytes through both admission paths, invalid PoW
+rejection, and atomic failures for invalid state roots and
 chain insertions. It also compares restored snapshot bytes with the validated
 ledger and rejects a historical block with insufficient PoW. Existing workspace
 tests cover rollback, recovery, snapshots,
@@ -206,7 +209,7 @@ The [state-root notes](STATE_ROOT_CACHE.md) include a cold-hash benchmark. Merkl
 database layout are not implemented.
 
 
-The recorded benchmarks above predate the chain-spec 7 salted-account reset.
-Current authorization proofs carry a 16-byte salt; rerunning the benchmarks
-therefore reports larger encoded transaction sizes. The cache/counting mechanisms
-and benchmark scopes are unchanged.
+The recorded benchmarks above predate subsequent account-identity resets and
+the current salt-free signature-policy v4. Rerun them to measure current encoded
+transaction sizes; the historical tables do not establish those sizes. The
+cache/counting mechanisms and benchmark scopes are unchanged.

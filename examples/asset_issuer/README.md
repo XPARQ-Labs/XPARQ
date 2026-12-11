@@ -6,19 +6,22 @@ The initial supply stays with the program. Registration is skipped after the fir
 successful call; subsequent calls mint with the next canonical nonce until the
 lifetime issuance cap is reached. Calls are public.
 
-Amounts below are base units (native assets use 8 decimals). Use the recipient's
-32-byte Program ID as hex:
+Amounts below are integer `u64` base units. Asset precision defaults to
+`decimals = 0`, so one base unit is one whole asset. Choose `--decimals 0..19`
+at creation to support fractions; the value is permanent and is committed to
+the asset ID. For example, `--decimals 2` makes 100 base units equal 1 asset.
+Use the recipient's 32-byte Program ID as hex:
 
 ```bash
-python3 examples/asset_issuer/build.py --recipient-hex PROGRAM_ID_HEX --name LAUNCH --max-supply-units 1100000000 --initial-mint-units 100000000 --mint-units 500000000 --output /tmp/asset_issuer.xpvm
-./target/debug/wallet program-deploy --code /tmp/asset_issuer.xpvm --nonce 1 --wallet wallet.json
+python3 examples/asset_issuer/build.py --recipient-hex PROGRAM_ID_HEX --name LAUNCH --max-supply-units 11 --initial-mint-units 1 --mint-units 5 --output /tmp/asset_issuer.xpvm
+./target/debug/node program-deploy --code /tmp/asset_issuer.xpvm --nonce 1 --wallet wallet.json
 ```
 
 After deployment is confirmed, use the printed Program ID:
 
 ```bash
-./target/debug/wallet program-call --program-id PROGRAM_ID --wallet wallet.json
-./target/debug/wallet program-account --program-id PROGRAM_ID
+./target/debug/node program-call --program-id PROGRAM_ID --wallet wallet.json
+./target/debug/node program-account --program-id PROGRAM_ID
 ```
 
 The first confirmed call creates 1 unit for the program and mints 5 units to the

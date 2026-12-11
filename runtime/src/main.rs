@@ -12,7 +12,7 @@ fn main() -> ExitCode {
     match node::run(env::args().skip(1).collect()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("node: {error}");
+            eprintln!("xparq: {error}");
             ExitCode::FAILURE
         }
     }

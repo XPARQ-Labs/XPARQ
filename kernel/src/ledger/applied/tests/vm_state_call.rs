@@ -25,7 +25,7 @@ fn vm_state_call_updates_root_and_rolls_back_with_coin_payment() {
     let owner = program_id_from_public_key(&seed.public_key()).unwrap();
     let chain = ChainContext::new([0x91; crypto::HASH_SIZE]);
     let mut state = LedgerState::default();
-    let input = CoinShare::from_bytes([0x23; crypto::HASH_SIZE]);
+    let input = CoinShare::from_sequence(0x23);
     let amount = Zeno::from_zeno(1_000_000);
     state
         .utxos
@@ -78,7 +78,6 @@ fn vm_state_call_updates_root_and_rolls_back_with_coin_payment() {
             call: call.clone(),
             payment,
             authorization: AccountAuthorization {
-                salt: [0; 16],
                 public_key: seed.public_key(),
                 signature: seed.sign(commitment.as_bytes()),
             },

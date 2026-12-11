@@ -30,10 +30,6 @@ mod state_view;
 pub use error::LedgerError;
 pub use snapshot::{LedgerSnapshot, SnapshotRestoreMetrics};
 
-#[cfg(all(test, feature = "shielded"))]
-#[path = "applied/tests/shielded_lifecycle.rs"]
-mod shielded_lifecycle_tests;
-
 /// Live ledger state is changed through validated application and restoration.
 /// Read access does not grant permission to replace the monetary state.
 ///
@@ -76,6 +72,56 @@ impl PartialEq for Ledger {
 impl Eq for Ledger {}
 
 impl Ledger {
+    /// Creation receipts follow execution order, including VM effects and fees.
+    /// `None` denotes block emission; `Some(index)` denotes an operation.
+    pub fn coin_creations_for_block(
+        &self,
+        block: &Block,
+    ) -> Option<Vec<(Option<usize>, Vec<crate::monetary::coin::CoinShare>)>> {
+        if self.chain.header(&block.height()) != Some(&block.header) {
+            return None;
+        }
+        let journals = self.journals.get(&block.height())?;
+        if journals.len() != block.operations().len() + usize::from(block.emission().is_some()) {
+            return None;
+        }
+        let mut receipts = Vec::with_capacity(journals.len());
+        let mut end = block.header.next_coin_id;
+        for (index, journal) in journals.iter().enumerate().rev() {
+            let start = journal
+                .coin
+                .as_ref()
+                .and_then(|coin| coin.previous_next_coin_id)
+                .unwrap_or(end);
+            if start == 0 || start > end {
+                return None;
+            }
+            let maximum = if index < block.operations().len() {
+                crate::program::MAX_PROGRAM_ITEMS + 2 * crate::program::vm_app::MAX_ACTIONS + 1
+            } else {
+                1
+            };
+            if end - start > maximum as u64 {
+                return None;
+            }
+            let ids = (start..end)
+                .map(crate::monetary::coin::CoinShare::from_sequence)
+                .collect();
+            end = start;
+            let operation = (index < block.operations().len()).then_some(index);
+            receipts.push((operation, ids));
+        }
+        receipts.reverse();
+        let previous_next_id = match block.height().0.checked_sub(1) {
+            Some(height) => self.chain.header(&Height(height))?.next_coin_id,
+            None => 1,
+        };
+        if end != previous_next_id {
+            return None;
+        }
+        Some(receipts)
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -122,9 +168,9 @@ impl Ledger {
         }
         let journals = self.journals.get(&block.height())?;
 
-        let offset = usize::from(block.emission().is_some());
-
-        let operation_journals = journals.get(offset..)?;
+        // Operations execute before the capped issuance is calculated, so
+        // their journals occupy the prefix; an emission journal is appended.
+        let operation_journals = journals.get(..block.operations().len())?;
 
         if operation_journals.len() != block.operations().len() {
             return None;
@@ -146,3 +192,11 @@ mod phase4_vectors;
 #[cfg(test)]
 #[path = "canonical/tests.rs"]
 mod p3e_block_atomicity_tests;
+
+#[cfg(test)]
+#[path = "canonical/live_supply_tests.rs"]
+mod live_supply_tests;
+
+#[cfg(test)]
+#[path = "canonical/sequence_tests.rs"]
+mod sequence_tests;

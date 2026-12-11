@@ -11,17 +11,16 @@ publish = false
 workspace = true
 
 [[bin]]
-name = "node"
+name = "xparq"
 path = "src/main.rs"
 
 [features]
 default = ["mainnet"]
-mainnet = ["kernel/mainnet", "wallet/mainnet", "shielded"]
-testnet = ["kernel/testnet", "wallet/testnet", "shielded"]
-devnet = ["kernel/devnet", "wallet/devnet", "shielded"]
-shielded = ["kernel/shielded", "wallet/shielded"]
+mainnet = ["kernel/mainnet", "wallet/mainnet"]
+testnet = ["kernel/testnet", "wallet/testnet"]
+devnet = ["kernel/devnet", "wallet/devnet"]
 upnp = ["dep:igd-next"]
-sqisign-blockchain-test = ["devnet", "wallet/sqisign-blockchain-test"]
+sqisign-blockchain-test = ["devnet", "kernel/sqisign-blockchain-test", "wallet/sqisign-blockchain-test"]
 
 [dependencies]
 extension = { version = "1.0.0", path = "../extension", default-features = false }

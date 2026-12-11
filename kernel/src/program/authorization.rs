@@ -81,8 +81,6 @@ const INTENT_KIND_PROGRAM_CALL: u8 = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct AccountAuthorization {
-    /// Account salt; the protocol accepts exactly 16 bytes.
-    pub salt: crypto::AccountSalt,
     pub public_key: PublicKey,
     pub signature: AccountSignature,
 }
@@ -171,12 +169,8 @@ fn validate_program_payment(
     call: &ProgramCall,
     payment: &CoinTransition,
 ) -> Result<(), IntentError> {
-    match decode_program(call).map_err(|_| IntentError::InvalidAssetCall)? {
-        super::system::script::execute::DecodedProgramCall::Shielded(_) => {
-            payment.validate_with_shielded_funding()
-        }
-        _ => payment.validate(),
-    }
+    let _ = decode_program(call).map_err(|_| IntentError::InvalidAssetCall)?;
+    payment.validate()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
@@ -259,13 +253,37 @@ mod program_transaction_tests {
     }
 
     #[test]
+    fn authorization_wire_contains_only_the_key_and_signature_and_rejects_old_prefixes() {
+        let seed = SigningSeed::new(AccountSignatureScheme::MlDsa44, Box::new([14; 32]));
+        let commitment = AuthorizationCommitment::from_bytes([8; HASH_SIZE]);
+        let authorization = AccountAuthorization {
+            public_key: seed.public_key(),
+            signature: seed.sign(commitment.as_bytes()),
+        };
+        let encoded = canonical_bytes(&authorization).unwrap();
+        assert_eq!(
+            encoded,
+            canonical_bytes(&(&authorization.public_key, &authorization.signature)).unwrap()
+        );
+        assert_eq!(
+            AccountAuthorization::try_from_slice(&encoded).unwrap(),
+            authorization
+        );
+        for old_prefix in [[0; 16], [1; 16], [0xff; 16]] {
+            let mut legacy = old_prefix.to_vec();
+            legacy.extend_from_slice(&encoded);
+            assert!(AccountAuthorization::try_from_slice(&legacy).is_err());
+            assert!(crypto::canonical_decode::<AccountAuthorization>(&legacy).is_err());
+        }
+    }
+
+    #[test]
     fn malformed_in_memory_public_key_cannot_authorize_a_commitment() {
         let seed = SigningSeed::new(AccountSignatureScheme::MlDsa44, Box::new([14; 32]));
         let public_key = seed.public_key();
         let sender = program_id_from_public_key(&public_key).unwrap();
         let commitment = AuthorizationCommitment::from_bytes([8; HASH_SIZE]);
         let mut authorization = AccountAuthorization {
-            salt: [0; 16],
             public_key,
             signature: seed.sign(commitment.as_bytes()),
         };
@@ -284,6 +302,7 @@ mod program_transaction_tests {
             opcode: AssetOpcode::Register as u8,
             payload: borsh::to_vec(&Register {
                 name: "PROGRAM".into(),
+                decimals: 0,
                 max_supply: Unit::from_units(100),
                 initial_mint: Unit::from_units(10),
                 mint_authority: crate::common::Owner::Program(signer),
@@ -293,7 +312,7 @@ mod program_transaction_tests {
         };
         let payment = CoinTransition::coin(
             signer,
-            vec![CoinShare::from_bytes([1; crypto::HASH_SIZE])],
+            vec![CoinShare::from_sequence(1)],
             vec![CoinOutput::new(signer, Zeno::from_zeno(1))],
         )
         .unwrap();
@@ -303,7 +322,6 @@ mod program_transaction_tests {
             call,
             payment,
             authorization: AccountAuthorization {
-                salt: [0; 16],
                 public_key: seed.public_key(),
                 signature: seed.sign(commitment.as_bytes()),
             },
@@ -330,6 +348,14 @@ mod program_transaction_tests {
             AuthorizedProgramEnvelope::try_from_slice(&encoded).unwrap(),
             transaction
         );
+        let authorization_offset =
+            encoded.len() - canonical_bytes(&signed.authorization).unwrap().len();
+        for old_prefix in [[0; 16], [1; 16]] {
+            let mut legacy = encoded[..authorization_offset].to_vec();
+            legacy.extend_from_slice(&old_prefix);
+            legacy.extend_from_slice(&encoded[authorization_offset..]);
+            assert!(crypto::canonical_decode::<AuthorizedProgramEnvelope>(&legacy).is_err());
+        }
         assert!(matches!(
             validate_program_call(signed, chain, 0, &EmptyState),
             Err(ProgramConsensusError::Intent(IntentError::InvalidAssetCall))

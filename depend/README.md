@@ -4,10 +4,10 @@ This directory contains the Rust packages vendored by XPARQ. Dependency paths
 and crates.io overrides are declared centrally in the repository-root
 `Cargo.toml`.
 
-Registry dependencies from the locked workspace graph are vendored in the
-repository-root `vendor/` directory. `.cargo/config.toml` replaces crates.io
-with that directory so workspace builds can run offline; regenerate it with
-`cargo vendor --locked vendor` after updating `Cargo.lock`.
+Registry dependencies from the locked workspace graph are vendored in
+`depend/vendor/`. `.cargo/config.toml` replaces crates.io with that directory so
+workspace builds can run offline; regenerate it from the repository root with
+`cargo vendor --locked depend/vendor` after updating `Cargo.lock`.
 
 The packages are kept outside the main Cargo workspace and retain their
 original package names. In particular, procedural macros and trait crates such
@@ -32,3 +32,9 @@ are vendored in `slhdsa/` and enabled only by the explicit benchmark feature;
 `utils/block-buffer-0.12` serves digest 0.11 without replacing block-buffer 0.10
 used by legacy dependencies. See [signature policy](../docs/SIGNATURE_SCHEMES.md)
 for enabled parameters, seed derivation and upstream audit status.
+
+RandomX proof of work uses the pinned `randomx-rs 1.6.0` native backend and
+its bundled standard RandomX implementation in `randomx/randomx-rs`.
+Its build dependencies are pinned path packages under `randomx/`, so a clean
+workspace build remains offline. Building the backend additionally requires
+CMake and a C/C++ compiler. See [RandomX provenance and local changes](randomx/README.md).

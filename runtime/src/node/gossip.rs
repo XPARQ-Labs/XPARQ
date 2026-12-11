@@ -995,7 +995,7 @@ pub(super) fn accept_relayed_block(database: &Path, bytes: &[u8]) -> Result<(), 
         .collect::<Result<BTreeSet<_>, _>>()?;
     let mempool =
         reconcile_pending_operations(&ledger, read_pending_operations(database)?, &included);
-    persist_block_and_pending(database, &block, &mempool)?;
+    persist_block_and_pending(database, &ledger, &block, &mempool)?;
     let _ = update_ledger_cache(database, ledger)?;
     notify_gossip();
     Ok(())

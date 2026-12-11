@@ -32,7 +32,8 @@ pub enum HashScheme {
 #[borsh(use_discriminant = true)]
 #[repr(u8)]
 pub enum PoWScheme {
-    Argon2id = 1,
+    // Retired wire ID 1 is intentionally unsupported and must not be reused.
+    RandomX = 2,
 }
 
 #[derive(BorshSerialize, BorshDeserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]

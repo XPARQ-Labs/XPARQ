@@ -5,24 +5,20 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+autobins = false
 
 [lints]
 workspace = true
-
-[[bin]]
-name = "wallet"
-path = "src/main.rs"
 
 [lib]
 name = "wallet"
 path = "src/lib.rs"
 
 [features]
-default = ["mainnet", "shielded"]
+default = ["mainnet"]
 mainnet = ["kernel/mainnet"]
 testnet = ["kernel/testnet"]
 devnet = ["kernel/devnet"]
-shielded = ["kernel/shielded", "dep:rand_core_halo2", "dep:pasta_curves"]
 sqisign-blockchain-test = ["kernel/sqisign-blockchain-test"]
 
 [dependencies]
@@ -36,5 +32,3 @@ kernel.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 zeroize.workspace = true
-rand_core_halo2 = { workspace = true, optional = true, features = ["getrandom"] }
-pasta_curves = { workspace = true, optional = true }

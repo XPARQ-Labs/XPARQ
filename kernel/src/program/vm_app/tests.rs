@@ -72,7 +72,7 @@ fn fund(state: &mut LedgerState, owner: Owner, n: u64, tag: u8) {
     state
         .utxos
         .insert_coin(
-            CoinShare::from_bytes([tag; 32]),
+            CoinShare::from_sequence(u64::from(tag)),
             crate::ledger::CoinUtxo {
                 owner,
                 amount: Zeno::from_zeno(n),
@@ -138,7 +138,6 @@ fn signed(
             call: call.clone(),
             payment,
             authorization: AccountAuthorization {
-                salt: [0; 16],
                 public_key: seed.public_key(),
                 signature: seed.sign(commitment.as_bytes()),
             },
@@ -229,7 +228,6 @@ fn dummy(
         call,
         payment,
         authorization: AccountAuthorization {
-            salt: [0; 16],
             public_key: seed.public_key(),
             signature: seed.sign(commitment.as_bytes()),
         },
@@ -492,6 +490,7 @@ fn dynamic_asset_registration_mint_and_u64_transfer_obey_kernel_authority() {
     let big = u64::MAX - 1;
     let request = vm::RegisterAssetRequest {
         name: "DYNAMIC".into(),
+        decimals: 4,
         max_supply: Unit::from_units(big + 1),
         initial_mint: Unit::from_units(1),
         nonce: 7,
@@ -512,10 +511,19 @@ fn dynamic_asset_registration_mint_and_u64_transfer_obey_kernel_authority() {
         .apply_program_call(tx, ProgramId::ZERO, chain, 2)
         .unwrap();
     let actor = Owner::Program(issuer);
-    let metadata =
-        crate::monetary::asset::Metadata::new("DYNAMIC".into(), request.max_supply, actor, actor)
-            .unwrap();
+    let metadata = crate::monetary::asset::Metadata::with_decimals(
+        "DYNAMIC".into(),
+        request.max_supply,
+        actor,
+        actor,
+        request.decimals,
+    )
+    .unwrap();
     let asset = AssetContract::derive(&metadata, 7).unwrap();
+    assert_eq!(
+        state.extensions.assets.records()[&asset].metadata.decimals,
+        4
+    );
     assert_eq!(
         state.extensions.assets.records()[&asset]
             .metadata
@@ -752,9 +760,7 @@ fn application_state_survives_block_replay_snapshot_and_reorg() {
             operations,
         )
         .unwrap();
-        let (root, weight) = ledger.preview_block_commitments(&block).unwrap();
-        block.set_state_root(root);
-        block.set_block_weight(weight);
+        ledger.prepare_block_commitments(&mut block).unwrap();
         let checked =
             crate::consensus::validate_candidate_for_apply(&block, &ledger.chain).unwrap();
         crate::consensus::ApplyBlockState::commit_validated_block(ledger, checked).unwrap();
@@ -783,9 +789,9 @@ fn application_state_survives_block_replay_snapshot_and_reorg() {
             vec![CoinOutput::new(signer, Zeno::ONE)],
             CoinCharges::new(Zeno::ONE),
         )
-        .unwrap(),
+        .unwrap()
+        .with_anchor(crypto::BlockHash(ledger.tip_hash().unwrap().0)),
         authorization: AccountAuthorization {
-            salt: [0; 16],
             public_key: seed.public_key(),
             signature: seed.sign(b"draft"),
         },
@@ -800,7 +806,11 @@ fn application_state_survives_block_replay_snapshot_and_reorg() {
         vec![BlockOperation::DeployProgram(Box::new(tx))],
     );
     let parent = ledger.clone();
-    let tx = signed(&ledger.state, &seed, chain, call(id, &[]), 0);
+    let mut tx = signed(&ledger.state, &seed, chain, call(id, &[]), 0);
+    tx.payment.anchor = crypto::BlockHash(ledger.tip_hash().unwrap().0);
+    let commitment =
+        program_invocation_commitment(tx.signer, &tx.call, &tx.payment, chain).unwrap();
+    tx.authorization.signature = seed.sign(commitment.as_bytes());
     let block = commit(
         &mut ledger,
         signer,
